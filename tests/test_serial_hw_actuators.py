@@ -27,8 +27,10 @@ def test_legacy_reproduces_shipped_json(jac_si):
             assert leg[jn][k] == pytest.approx(s[k], rel=1e-6), (jn, k)
 
 
-# v4_arms_2026_10_20 is a sim study with X8-120 shoulders (120 N*m peak), deliberately stronger than the legacy 40 N*m arms
-@pytest.mark.parametrize("map_name", sorted(m for m in hw.JOINT_MOTOR_MAPS if m != "v4_arms_2026_10_20"))
+# v4_arms_2026_10_20 is a sim study with X8-120 shoulders (120 N*m peak), deliberately stronger than the legacy 40 N*m arms;
+# final_2026_11_27 (item 405) has X6-60 shoulder rolls (60 N*m) and elbows, also stronger (tests/test_hw_final_profile.py)
+@pytest.mark.parametrize("map_name", sorted(m for m in hw.JOINT_MOTOR_MAPS
+                                            if m not in ("v4_arms_2026_10_20", "final_2026_11_27")))
 def test_hw_surrogate_never_stronger_than_legacy_and_heavier_geared(jac_si, map_name):
     jac, si = jac_si
     leg, sur = sh.legacy_surrogates(jac, si), sh.hw_surrogates(jac, si, map_name)

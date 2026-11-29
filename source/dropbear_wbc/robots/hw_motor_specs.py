@@ -6,6 +6,9 @@ the ankles and arms, and no hip roll motor yet. Two candidate builds for the six
 * ``hw_cem6``: CEM-60 at hip roll, hip pitch and knee;
 * ``hw_v4``: RMD-X8-120 (V4) at hip roll and hip pitch, RMD-X10-200 (V4.1) at the knee.
 
+The final build (2026-11-27), profile ``hw_final``: ``hw_v4`` + RMD-X6-P20-60 (V4) instead of the X8 Pro at the 4 ankle
+motors, both shoulder rolls (``*H_pitch``) and both elbows (notes/404).
+
 Both carry their motors' masses (:func:`motor_mass_offsets`). Every other profile is an older version kept so the
 policies trained on it replay unchanged: ``hw_v2*`` (the CEM-60 knee at the 2026-10-14 rating, but the CAD's X10-S2
 at hip pitch and an X10 1:7 at hip roll, neither on the robot) and ``hw_v1*`` (a provisional CEM-60 guess).
@@ -111,6 +114,15 @@ MOTOR_MODELS: dict[str, MotorModel] = {
         # 0.003387 kg*m^2" read as rotor x ratio (V3 convention): rotor 1.69 kg*cm^2; unconfirmed.
         MotorModel("RMD-X10-P20-200-V4.1", 20, 170.0, 60.0, 80.0 * 2.0 * math.pi / 60.0, 661.0, 1.69e-4, 1.0, 0.05,
                    1.64, "datasheet"),
+        # RMD-X6-P20-60 (V4) for the ankles, shoulder roll and elbows (final build, 2026-11-27 decision; MyActuator
+        # "X Series-V4 product manual 261029" pp.20-21): 19.612:1, 20 N*m rated at 153 rpm, 60 N*m peak, 176 rpm
+        # no-load at 48 V, back-drive 1.6 N*m, 0.82 kg (myactuator.us lists 0.78), OD 80 x 67.5 mm. Line through the
+        # rated point to no-load: saturation 20 / (1 - 153/176) = 153.0 N*m, so the 60 N*m peak holds to 107 rpm.
+        # "Moment of Inertia 0.66 kg*cm^2" read as the ROTOR inertia (as the X8-120 above; the X4-P12.5 / X4-P36
+        # pair, 0.25 / 0.30 kg*cm^2, scales with motor size, not N^2): armature 0.66e-4 x 19.612^2 = 0.0254 kg*m^2.
+        # Unconfirmed on the bench: no-load speed (Ke 16 Vdc/krpm implies 153 rpm at 48 V), rotor inertia.
+        MotorModel("RMD-X6-P20-60-V4", 19.612, 60.0, 20.0, 176.0 * 2.0 * math.pi / 60.0, 153.0, 0.66e-4, 1.6, 0.05,
+                   0.82, "datasheet"),
     )
 }
 
@@ -228,6 +240,19 @@ JOINT_MOTOR_MAPS["v4_arms_2026_10_20"] = {
     **JOINT_MOTOR_MAPS["v4_2026_10_16"],
     **{f"{p}_{j}": "RMD-X8-P20-120-V4" for p in ("LH", "RH") for j in ("yaw", "pitch")},
 }
+# "final" (2026-11-27 decision, docs/ACTUATORS.md): Build B legs (X8-120 hip roll / hip pitch, X10-200 knee) + X6-60
+# (V4) instead of the X8 Pro at the 4 ankle motors, both shoulder rolls and both elbows. Shoulder roll is ``*H_pitch``
+# (``*H_roll`` is the upper-arm twist, ``*H_yaw`` the shoulder pitch; notes/404). Upper-arm twist and wrist roll stay
+# X8 Pro, shoulder pitch X10 1:7, hip yaw X10 1:7.
+X6_60_FINAL_JOINTS: tuple[str, ...] = (
+    "LL_Revolute67", "LL_Revolute81", "RL_Revolute67", "RL_Revolute81",  # ankle (parallel linkage)
+    "LH_pitch", "RH_pitch",  # shoulder roll
+    "LH_elbow_joint", "RH_elbow_joint",
+)
+JOINT_MOTOR_MAPS["final_2026_11_27"] = {
+    **JOINT_MOTOR_MAPS["v4_2026_10_16"],
+    **{j: "RMD-X6-P20-60-V4" for j in X6_60_FINAL_JOINTS},
+}
 # the CAD/USD motor components (tools/probe_usd_motor_prims.py): X10-S2 on hip roll, hip pitch AND knee
 JOINT_MOTOR_MAPS["cad_usd"] = {
     **JOINT_MOTOR_MAPS["user_2026_09_25"],
@@ -286,6 +311,7 @@ HW_PROFILE_MAPS: dict[str, str] = {
     "hw_cem6": "cem6_2026_10_16",
     "hw_v4": "v4_2026_10_16",
     "hw_v4_arms": "v4_arms_2026_10_20",  # Build B + X8-120 shoulders (sim study)
+    "hw_final": "final_2026_11_27",  # Build B + X6-60 at ankles, shoulder rolls and elbows (final build)
     # the same two profiles with the power-consistent CEM-60 line (notes/213): replay hw_cem6 / hw_v2ie policies here
     "hw_cem6_p330": "cem6_p330_2026_10_20",
     "hw_v2ie_p330": "vendor_p330_2026_10_20",
@@ -309,6 +335,7 @@ HW_PROFILE_OPTIONS["hw_v2ie_r50"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_cem6"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_v4"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_v4_arms"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
+HW_PROFILE_OPTIONS["hw_final"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v4"])
 HW_PROFILE_OPTIONS["hw_cem6_p330"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_cem6"])
 HW_PROFILE_OPTIONS["hw_v2ie_p330"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v2ie"])
 """Extra ``make_hw_motor_groups`` options per profile (docs/ISSUES.md #11: 50 Hz targets stepped into a 200 Hz PD
@@ -332,9 +359,16 @@ ARM_MOTOR_BODY: dict[str, str] = {
     "LH_yaw": "world", "RH_yaw": "world",
     "LH_pitch": "LH_RMD_X8_Pro_MIR8_MIR1__1__1", "RH_pitch": "RH_RMD_X8_Pro_MIR8_MIR1__1__1",
 }
+X8_PRO_SITE_BODY: dict[str, str] = {
+    # body holding the stator of each X8 Pro the final build swaps (logs/calibrate_settle/usd_joint_frames.json, joint
+    # body0): both calf motors sit on the shank's double bracket; the elbow motor sits in the upper arm (the twist
+    # motor's rotor body). Shoulder roll is in ARM_MOTOR_BODY.
+    **{f"{p}_Revolute{n}": f"{p}_double_bracket_10deg_MIR_MIR_MIR_1" for p in ("LL", "RL") for n in (67, 81)},
+    "LH_elbow_joint": "LH_RMD_X8_Pro_MIR8_MIR1__3__1", "RH_elbow_joint": "RH_RMD_X8_Pro_MIR8_MIR1__3__1",
+}
 BASE_ARM_MAP = "user_2026_09_25"
 """The arm motors the plant USD and the real robot have (X10 1:7 shoulder pitch, X8 Pro elsewhere)."""
-MASS_OFFSET_PROFILES: tuple[str, ...] = ("hw_cem6", "hw_v4", "hw_v4_arms", "hw_cem6_p330")
+MASS_OFFSET_PROFILES: tuple[str, ...] = ("hw_cem6", "hw_v4", "hw_v4_arms", "hw_cem6_p330", "hw_final")
 """Profiles whose plant mass carries the real motors (twin v3). hw_v2ie_p330 stays on the hw_v2ie plant mass."""
 
 RATED_POWER_W: dict[str, float] = {"EPS-CEM-60-V2": 330.0, "EPS-CEM-60-V2-50to1": 330.0, "EPS-CEM-60-V2-P330": 330.0}
@@ -371,7 +405,7 @@ def motor_mass_offsets(profile: str) -> dict[str, float]:
     for joint, body in MOTOR_STATOR_BODY.items():
         out[body] = out.get(body, 0.0) + MOTOR_MODELS[jm[joint]].mass_kg - cad
     base = JOINT_MOTOR_MAPS[BASE_ARM_MAP]
-    for joint, body in ARM_MOTOR_BODY.items():  # shoulder swaps (hw_v4_arms): new motor minus the USD's motor
+    for joint, body in {**ARM_MOTOR_BODY, **X8_PRO_SITE_BODY}.items():  # shoulder (hw_v4_arms) and X8 Pro site swaps
         out[body] = out.get(body, 0.0) + MOTOR_MODELS[jm[joint]].mass_kg - MOTOR_MODELS[base[joint]].mass_kg
     return {b: round(d, 4) for b, d in out.items() if abs(d) > 1e-9}
 
@@ -393,6 +427,13 @@ explicit over the 5 ms step, so with the role PD on top it needs I_total / armat
 (Revolute67/81, X8 Pro through the ankle linkage) can see ~1.0-1.2 (the foot is light), and the generic stop then limit-
 cycles at step rate (stop_effort std 5-7 N*m). omega 210 / zeta 0.3 (k 1215 N*m/rad, d 3.47 N*m*s/rad on the X8 Pro)
 keeps the discrete spectral radius < 0.95 down to the armature alone, with ~0.9 deg of penetration at 20 N*m."""
+STOP_ROLE_MODEL_PARAMS: dict[tuple[str, str], dict[str, float]] = {
+    ("calf", "RMD-X6-P20-60-V4"): {"omega": 210.0, "zeta": 0.2},
+}
+"""(role, motor model) overrides on top of :data:`STOP_ROLE_PARAMS` (item 405). The stop spring scales with the armature
+but the role PD (calf kd 4) does not: on the X6-60's 0.0254 kg*m^2 armature (X8 Pro 0.0275) omega 210 / zeta 0.3 gives
+spectral radius 1.01 on the armature alone. zeta 0.2 keeps k (1120 N*m/rad, ~1.0 deg at 20 N*m) and gives rho <= 0.87
+over 1-5x the armature."""
 STOP_LINK_INERTIA_MIN: dict[str, float] = {
     # joint -> smallest link inertia [kg*m^2] the motor sees beyond its own armature, in MOTOR space (swing, link free;
     # notes/223 223_joint_ratios.json, MJCF dropbear_serial_hw_cem6, min of L/R). Used by the stop stability check.
@@ -410,13 +451,14 @@ STOP_LINK_INERTIA_MIN: dict[str, float] = {
 }
 
 
-def stop_spring_params(joint: str, armature: float) -> dict:
-    """Explicit stop spring of one STOPPED motor joint: ``{"k", "d", "source", "omega", "zeta"}`` (knee: fixed k, d)."""
+def stop_spring_params(joint: str, armature: float, model: str | None = None) -> dict:
+    """Explicit stop spring of one STOPPED motor joint: ``{"k", "d", "source", "omega", "zeta"}`` (knee: fixed k, d).
+    ``model``: the joint's motor model, for :data:`STOP_ROLE_MODEL_PARAMS`."""
     if "knee" in joint:
         return {"k": float(STOP_MODEL["knee_stiffness"]), "d": float(STOP_MODEL["knee_damping"]), "source": "knee",
                 "omega": None, "zeta": None}
     role = JOINT_ROLES.get(joint)
-    over = STOP_ROLE_PARAMS.get(role, {})
+    over = {**STOP_ROLE_PARAMS.get(role, {}), **STOP_ROLE_MODEL_PARAMS.get((role, model), {})}
     w, z = float(over.get("omega", STOP_MODEL["omega"])), float(over.get("zeta", STOP_MODEL["zeta"]))
     k = w * w * float(armature)
     return {"k": k, "d": 2.0 * z * math.sqrt(k * float(armature)), "source": role if over else "generic",
@@ -432,7 +474,7 @@ def stop_param_table(map_name: str) -> dict[str, dict]:
         if math.degrees(lim[j][1] - lim[j][0]) >= 350.0:
             out[j] = {"k": 0.0, "d": 0.0, "source": "none", "omega": None, "zeta": None}
         else:
-            out[j] = stop_spring_params(j, float(p["armature"]))
+            out[j] = stop_spring_params(j, float(p["armature"]), p["model"])
     return out
 
 
@@ -502,9 +544,14 @@ def stop_params_run_info(profile: str | None, enabled: bool) -> dict | None:
     """run_info record of the stop springs of an ``hw_*`` profile with the stop model on (else None)."""
     if not enabled or profile not in HW_PROFILE_MAPS:
         return None
-    return {"map": HW_PROFILE_MAPS[profile], "role_params": {r: dict(v) for r, v in STOP_ROLE_PARAMS.items()},
-            "joints": {j: {"k": round(v["k"], 6), "d": round(v["d"], 6), "source": v["source"]}
-                       for j, v in stop_param_table(HW_PROFILE_MAPS[profile]).items()}}
+    out = {"map": HW_PROFILE_MAPS[profile], "role_params": {r: dict(v) for r, v in STOP_ROLE_PARAMS.items()},
+           "joints": {j: {"k": round(v["k"], 6), "d": round(v["d"], 6), "source": v["source"]}
+                      for j, v in stop_param_table(HW_PROFILE_MAPS[profile]).items()}}
+    models = set(JOINT_MOTOR_MAPS[HW_PROFILE_MAPS[profile]].values())
+    used = {f"{r}/{m}": dict(v) for (r, m), v in STOP_ROLE_MODEL_PARAMS.items() if m in models}
+    if used:  # only maps that use a model override (older run_info records keep their shape)
+        out["role_model_params"] = used
+    return out
 
 
 KNEE_LOCK_ARM_M: float = 0.28

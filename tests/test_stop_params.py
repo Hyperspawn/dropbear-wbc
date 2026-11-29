@@ -83,6 +83,7 @@ def test_pre_353_generic_calf_stop_is_unstable():
 
 def test_calf_role_params_and_other_joints_unchanged():
     assert S.STOP_ROLE_PARAMS == {"calf": {"omega": 210.0, "zeta": 0.3}}
+    assert S.STOP_ROLE_MODEL_PARAMS == {("calf", "RMD-X6-P20-60-V4"): {"omega": 210.0, "zeta": 0.2}}  # item 405
     for map_name in MAPS:
         params = S.joint_hw_params(map_name)
         for j, sp in S.stop_param_table(map_name).items():
@@ -92,7 +93,7 @@ def test_calf_role_params_and_other_joints_unchanged():
             if "knee" in j:
                 assert (sp["k"], sp["d"], sp["source"]) == (8000.0, 20.0, "knee")
             elif j in CALVES:
-                k, d = _generic(arm, 210.0, 0.3)
+                k, d = _generic(arm, 210.0, 0.2 if params[j]["model"] == "RMD-X6-P20-60-V4" else 0.3)
                 assert sp["source"] == "calf" and sp["k"] == pytest.approx(k) and sp["d"] == pytest.approx(d)
             else:
                 k, d = _generic(arm)
@@ -132,7 +133,7 @@ def test_actuator_groups_use_the_table(monkeypatch):
     monkeypatch.delitem(sys.modules, "dropbear_wbc.robots.hw_actuators", raising=False)
     try:
         H = importlib.import_module("dropbear_wbc.robots.hw_actuators")
-        for profile in ("hw_v1", "hw_cem6", "hw_v4_arms"):
+        for profile in ("hw_v1", "hw_cem6", "hw_v4_arms", "hw_final"):
             table = S.stop_param_table(S.HW_PROFILE_MAPS[profile])
             seen = set()
             for cfg in H.make_hw_profile_groups(profile, stop_model=True).values():

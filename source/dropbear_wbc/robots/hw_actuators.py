@@ -311,7 +311,7 @@ def make_hw_motor_groups(map_name: str = "user_2026_09_25", *, randomize: bool =
                 if j not in stopped:
                     k[j], d[j] = 0.0, 0.0
                 else:  # generic omega/zeta x armature, per-role overrides (calf: item 353), knee fixed
-                    sp = stop_spring_params(j, float(params[j]["armature"]))
+                    sp = stop_spring_params(j, float(params[j]["armature"]), params[j]["model"])
                     k[j], d[j] = sp["k"], sp["d"]
             groups[key].stop_lower = {j: lim[j][0] for j in joints}
             groups[key].stop_upper = {j: lim[j][1] for j in joints}
