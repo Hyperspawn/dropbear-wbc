@@ -161,7 +161,7 @@ if (!D.builds.some(([id]) => id === build)) build = "robot";
 
 document.getElementById("sub").innerHTML =
   `Every motor at its real joint in the simulated robot (plant <span class="mono">${D.usd_sha256.slice(0, 8)}</span>). ` +
-  `Torque and speed are at the motor's output shaft. Switch views to compare the robot today with the two builds for the hips and knees.`;
+  `Torque and speed are at the motor's output shaft. Switch views to compare the robot today with the candidate builds.`;
 
 // ---------- build switch + summary ----------
 const seg = document.getElementById("seg");
@@ -222,7 +222,7 @@ function detail(m) {
     const x = m.builds[id];
     return `<tr><td>${title.split(" · ")[0]}</td><td><span class="dot" style="--c:${colorOfEntry(x)}"></span>${x.short}</td><td>${x.peak_nm} / ${x.rated_nm}</td><td>${x.rated_rpm}</td><td>${x.mass_kg} kg</td></tr>`;
   }).join("");
-  const differs = m.heavy;
+  const differs = m.heavy || new Set(D.builds.map(([id]) => m.builds[id]?.model).filter(Boolean)).size > 1;
   return `<div class="card" style="--c:${colorOfEntry(e)}">
     <h3><span class="dot${e ? "" : " hollow"}"></span>${m.label}</h3>
     <p class="who">“${m.user_name}” on your actuator sheet · USD joint <span class="mono">${m.id}</span></p>

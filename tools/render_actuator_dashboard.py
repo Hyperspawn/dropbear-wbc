@@ -39,7 +39,10 @@ SHORT = {
     "RH_elbow_joint": "R elbow", "RH_wrist_roll": "R wrist",
 }
 MODEL_SHORT = {"RMD-X10-S2-V3-1:35": "X10-S2", "RMD-X10-V3-1:7": "X10 1:7", "RMD-X8-Pro-V2-1:9": "X8 Pro",
-               "EPS-CEM-60": "CEM-60*"}
+               "EPS-CEM-60": "CEM-60*", "EPS-CEM-60-V2": "CEM-60", "EPS-CEM-60-V2-50to1": "CEM-60 50:1",
+               "EPS-CEM-60-V2-P330": "CEM-60 P330", "RMD-X8-P20-120-V4": "X8-120", "RMD-X10-P20-200-V4.1": "X10-200",
+               "RMD-X6-P20-60-V4": "X6-60"}
+"""Panel label per hw_motor_specs.MOTOR_MODELS key (every key, so no panel falls back to the full model id)."""
 
 GREEN, AMBER, RED, GREY = (70, 200, 110), (240, 180, 40), (235, 70, 60), (120, 120, 130)
 BG, FG, DIM = (18, 20, 26, 205), (235, 238, 242), (150, 155, 165)

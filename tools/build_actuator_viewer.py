@@ -65,11 +65,13 @@ MODEL = {  # model -> short name, rated speed [rpm], market price [USD] (docs/AC
     "RMD-X10-V3-1:7": ("X10 1:7", 165, 645),
     "RMD-X8-Pro-V2-1:9": ("X8 Pro 1:9", 110, 470),
     "RMD-X10-S2-V3-1:35": ("X10-S2 1:35", 50, None),
+    "RMD-X6-P20-60-V4": ("X6-60", 153, None),  # price open until the CAN (-C) order code is confirmed
 }
 BUILDS = [  # id, title, profile (motor map), hip roll installed?
     ("robot", "On the robot", "hw_cem6", False),
     ("hw_cem6", "Build A · 6 × CEM-60", "hw_cem6", True),
     ("hw_v4", "Build B · X8-120 + X10-200", "hw_v4", True),
+    ("hw_final", "Final · Build B + X6-60 ankles, shoulder roll, elbows", "hw_final", True),
 ]
 OWNED = {"EPS-CEM-60-V2": 4, "RMD-X10-V3-1:7": 4, "RMD-X8-Pro-V2-1:9": 12}
 """Motors bought in 2024 (user, 2026-10-16)."""
