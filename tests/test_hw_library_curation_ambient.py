@@ -99,7 +99,7 @@ def test_default_only_warns_and_records(tmp_path, screen, status, _n):
     assert rec["curated"] is True and rec["allowed"] is False and rec["problems"] == []
     assert rec["ambient_status"]["status"] == status and rec["ambient_status"]["required"] is False
     assert "OK" in notes[0]
-    warn = [n for n in notes if n.startswith("WARNING")]
+    warn = [n for n in notes if n.startswith("WARNING") and "screen ambient" in n]  # (+ a no_map warning, item 409)
     assert (len(warn) == 1) is (status != "ok")
     if warn:
         assert status in warn[0] and "curate_hw_library" in warn[0]

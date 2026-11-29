@@ -34,6 +34,24 @@ Anything but ``ok`` only WARNS by default (an older ``*_hw.json`` on the PC / Br
 re-curated); ``require_curation_ambient`` (train.py ``--require_curation_ambient``) refuses a fresh run instead.
 ``--allow_uncurated`` and ``--continue_run`` downgrade that refusal to a warning, as for the other curation checks.
 The result goes to run_info ``hw_library_curation.ambient_status``.
+
+Screen motor map (item 409). The arm-duty screen rates each arm motor against the motor model of ``curation.screen.map``
+(``tools/curate_hw_library.py --map``, default ``user_2026_09_25``), so a curation is only valid for profiles whose arm
+motors are the same. :func:`screen_map_status` compares the screen map with the run profile's map
+(``HW_PROFILE_MAPS`` / ``LEGACY_HW_ARMATURE_PROFILES``) on the screened arm joints (``LH_``/``RH_`` + ``SCREEN_ARM_SUFFIX``,
+as ``tools/motion_duty_screen.py``):
+
+* ``ok``: same map name;
+* ``equivalent``: another map with the same motor model on every screened arm joint (legs differ: e.g. ``hw_v4`` on a
+  ``user_2026_09_25`` screen);
+* ``mismatch``: at least one screened arm joint has another motor model (e.g. ``hw_final``: X6-60 shoulder rolls and
+  elbows; ``hw_v4_arms``: X8-120 shoulders); ``arm_diffs`` lists them;
+* ``no_map``: the screen records no map (or no ``screen`` block);
+* ``unknown_map``: the screen map / the profile has no entry in ``JOINT_MOTOR_MAPS``.
+
+``mismatch``, ``no_map`` and ``unknown_map`` WARN by default; ``require_curation_map`` (train.py
+``--require_curation_map``) refuses a fresh run (:class:`CurationMapError`), downgraded to a warning by
+``--allow_uncurated`` / ``--continue_run``. The result goes to run_info ``hw_library_curation.map_status``.
 """
 from __future__ import annotations
 
@@ -54,6 +72,14 @@ class CurationAmbientError(UncuratedLibraryError):
     """``require_curation_ambient``: the curation's duty screen is not ambient-aware, not at the design ambient or was
     made with other thermal constants than the current model (item 368)."""
 
+
+class CurationMapError(UncuratedLibraryError):
+    """``require_curation_map``: the curation's duty screen rated the arm motors of another motor map than the run's
+    actuator profile (item 409)."""
+
+
+SCREEN_ARM_SUFFIX = ("_yaw", "_pitch", "_roll", "_elbow_joint", "_wrist_roll")  # tools/motion_duty_screen.ARM_SUFFIX
+MAP_WARN_STATUSES = ("mismatch", "no_map", "unknown_map")
 
 SCREEN_SCHEMA_V2 = "dropbear-motion-duty-screen-v2"
 AMBIENT_TOL_C = 1e-6
@@ -158,6 +184,56 @@ def screen_ambient_status(manifest: dict, design_ambient_C: float | None = None)
     return out
 
 
+def profile_motor_map(profile: str | None) -> str | None:
+    """``JOINT_MOTOR_MAPS`` key of an hardware-armed actuator profile (None when the profile has no map)."""
+    from dropbear_wbc.robots.hw_motor_specs import HW_PROFILE_MAPS, LEGACY_HW_ARMATURE_PROFILES
+
+    p = str(profile or "legacy")
+    return HW_PROFILE_MAPS.get(p, LEGACY_HW_ARMATURE_PROFILES.get(p))
+
+
+def _screened_arm(jm: dict[str, str]) -> dict[str, str]:
+    return {j: m for j, m in jm.items() if j.startswith(("LH_", "RH_")) and j.endswith(SCREEN_ARM_SUFFIX)}
+
+
+def screen_map_status(manifest: dict, actuator_profile: str | None) -> dict[str, Any] | None:
+    """Compare ``curation.screen.map`` with the motor map of ``actuator_profile`` on the screened arm joints (item 409).
+
+    Returns ``{"status", "screen_map", "profile_map", "arm_diffs", "detail"}`` (statuses: module docstring);
+    ``arm_diffs`` is ``[{"joint", "screen", "profile"}, ...]``. ``None`` for a manifest without curation.
+    """
+    from dropbear_wbc.robots.hw_motor_specs import JOINT_MOTOR_MAPS
+
+    cur = manifest.get("curation")
+    if not isinstance(cur, dict):
+        return None
+    scr = cur.get("screen")
+    smap = scr.get("map") if isinstance(scr, dict) else None
+    pmap = profile_motor_map(actuator_profile)
+    out: dict[str, Any] = {"status": "ok", "screen_map": smap, "profile_map": pmap, "arm_diffs": [], "detail": ""}
+    if not smap:
+        out.update(status="no_map", detail="curation screen records no motor map (re-run "
+                                           f"{CURATION_TOOL} --map {pmap or '<profile map>'})")
+    elif smap not in JOINT_MOTOR_MAPS:
+        out.update(status="unknown_map", detail=f"screen map {smap!r} is not in JOINT_MOTOR_MAPS")
+    elif pmap is None or pmap not in JOINT_MOTOR_MAPS:
+        out.update(status="unknown_map", detail=f"actuator profile {actuator_profile!r} has no motor map")
+    elif smap != pmap:
+        a, b = _screened_arm(JOINT_MOTOR_MAPS[smap]), _screened_arm(JOINT_MOTOR_MAPS[pmap])
+        diffs = [{"joint": j, "screen": a.get(j), "profile": b.get(j)} for j in sorted(set(a) | set(b))
+                 if a.get(j) != b.get(j)]
+        out["arm_diffs"] = diffs
+        if diffs:
+            txt = ", ".join(f"{d['joint']} {d['screen']} -> {d['profile']}" for d in diffs[:4])
+            more = f", ... {len(diffs) - 4} more" if len(diffs) > 4 else ""
+            out.update(status="mismatch", detail=f"screened on map {smap!r}, profile {actuator_profile!r} uses "
+                                                 f"{pmap!r}; arm motors differ: {txt}{more}")
+        else:
+            out.update(status="equivalent", detail=f"screened on map {smap!r}, profile map {pmap!r} has the same "
+                                                   "arm motors")
+    return out
+
+
 def is_hw_profile(profile: str | None) -> bool:
     """Profiles that put the real arm motors (datasheet armature / envelope) on the plant."""
     p = str(profile or "legacy")
@@ -206,15 +282,18 @@ def curation_summary(manifest: dict) -> dict[str, Any] | None:
 
 def check_hw_library(manifest_path: str | Path | None, actuator_profile: str | None, *, allow_uncurated: bool = False,
                      continue_run: bool = False, require_curation_ambient: bool = False,
-                     design_ambient_C: float | None = None) -> tuple[dict[str, Any], list[str]]:
+                     design_ambient_C: float | None = None,
+                     require_curation_map: bool = False) -> tuple[dict[str, Any], list[str]]:
     """Gate an hardware-armed library run on a curated manifest.
 
     Returns ``(record, notes)``: ``record`` goes to run_info (``checked``, ``curated``, ``problems``, ``allowed``,
-    ``curation``, ``ambient_status``), ``notes`` are printable lines. Raises :class:`UncuratedLibraryError` for a fresh
-    run that fails, :class:`CurationAmbientError` when ``require_curation_ambient`` and the screen ambient is not ``ok``.
+    ``curation``, ``ambient_status``, ``map_status``), ``notes`` are printable lines. Raises
+    :class:`UncuratedLibraryError` for a fresh run that fails, :class:`CurationAmbientError` when
+    ``require_curation_ambient`` and the screen ambient is not ``ok``, :class:`CurationMapError` when
+    ``require_curation_map`` and the screen map's arm motors differ from the profile's (item 409).
     """
     rec: dict[str, Any] = {"checked": False, "curated": None, "problems": [], "allowed": False, "curation": None,
-                           "ambient_status": None}
+                           "ambient_status": None, "map_status": None}
     if manifest_path is None or not is_hw_profile(actuator_profile):
         return rec, []
     p = Path(manifest_path)
@@ -225,10 +304,30 @@ def check_hw_library(manifest_path: str | Path | None, actuator_profile: str | N
     if amb is not None:
         amb["required"] = bool(require_curation_ambient)
     rec["ambient_status"] = amb
+    ms = screen_map_status(data, actuator_profile)
+    if ms is not None:
+        ms["required"] = bool(require_curation_map)
+    rec["map_status"] = ms
     if not problems:
         c = rec["curation"] or {}
         notes = [f"hw library curation OK: {p.name} from {c.get('source_manifest')!r}, policy {c.get('policy')}, "
                  f"counts {c.get('counts')}"]
+        if ms is not None and ms["status"] == "equivalent":
+            notes.append(f"{p.name} curation screen map {ms['detail']}")
+        if ms is not None and ms["status"] in MAP_WARN_STATUSES:
+            head = (f"{p.name} curation screen map {ms['status']}: {ms['detail']} (the duty screen rated other arm "
+                    f"motors; re-run {CURATION_TOOL} --map {ms['profile_map'] or '<profile map>'})")
+            if not require_curation_map:
+                notes.append(f"WARNING {head}")
+            elif allow_uncurated:
+                rec["allowed"] = True
+                notes.append(f"WARNING {head} (--require_curation_map overridden by --allow_uncurated)")
+            elif continue_run:
+                rec["allowed"] = True
+                notes.append(f"WARNING {head} (--continue_run: kept)")
+            else:
+                raise CurationMapError(f"{head}. --require_curation_map refuses it; re-curate, drop the flag or pass "
+                                       "--allow_uncurated")
         if amb is None or amb["status"] == "ok":
             return rec, notes
         why = ("sus thresholds come from older thermal constants" if amb["status"] == "stale_thermal" else
