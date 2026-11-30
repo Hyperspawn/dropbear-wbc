@@ -103,8 +103,12 @@ def main() -> int:
         e["sha256"] = sha256(p)
     if items[0]["group"] == "usd" and items[0]["sha256"] != _paths.USD_SHA256:
         raise SystemExit(f"USD {items[0]['src']} sha256 {items[0]['sha256'][:12]} is not the contract plant")
+    # publishing some groups keeps the other groups' entries (they are already on the Hub)
+    mpath = REPO / "assets_manifest.json"
+    kept = [f for f in json.loads(mpath.read_text(encoding="utf-8"))["files"] if f["group"] not in groups] \
+        if mpath.is_file() else []
     manifest = {"schema": "dropbear-wbc-assets-v1", "hf_repo": args.repo, "hf_repo_type": "model",
-                "files": [{k: e[k] for k in ("group", "hf", "dst", "bytes", "sha256")} for e in items]}
+                "files": kept + [{k: e[k] for k in ("group", "hf", "dst", "bytes", "sha256")} for e in items]}
     (REPO / "assets_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     by = {}
     for e in items:
