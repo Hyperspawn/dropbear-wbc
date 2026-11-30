@@ -1,5 +1,5 @@
 """Static 3D actuator map of Dropbear: where every motor sits, what it turns, and its numbers, for the robot as it is
-and for the two candidate builds (docs/ACTUATORS.md).
+for the two candidate builds and the final build (docs/ACTUATORS.md).
 
 Everything comes from the files the simulation itself uses:
 
@@ -46,7 +46,7 @@ LABELS = {  # USD joint -> plain name, and the name on the user's actuator sheet
     "{p}H_elbow_joint": ("{S} elbow motor", "Elbow"),
     "{p}H_wrist_roll": ("{S} wrist roll", "Wrist"),
 }
-LINKAGE = {  # docs/ACTUATORS.md section 5
+LINKAGE = {  # docs/ACTUATORS.md section 8
     "knee": {"kind": "Four-bar linkage", "gain": 1.79,
              "note": "The motor sits at the top of the thigh and turns the knee through a four-bar that speeds the "
                      "knee up about 1.79× at standing (2.1–2.2× deeply bent). The knee joint gets the motor torque "
@@ -58,9 +58,10 @@ LINKAGE = {  # docs/ACTUATORS.md section 5
              "note": "The two shank motors push the foot through tie rods with ball ends: both the same way pitch the "
                      "foot, opposite ways roll it."},
 }
-MODEL = {  # model -> short name, rated speed [rpm], market price [USD] (docs/ACTUATORS.md section 2)
+MODEL = {  # model -> short name, rated speed [rpm], market price [USD] (docs/ACTUATORS.md section 5)
     "EPS-CEM-60-V2": ("CEM-60", 60, 1290),
     "RMD-X8-P20-120-V4": ("X8-120", 127, 645),
+    "RMD-X6-P20-60-V4": ("X6-60", 153, 490),
     "RMD-X10-P20-200-V4.1": ("X10-200", 74, 899),
     "RMD-X10-V3-1:7": ("X10 1:7", 165, 645),
     "RMD-X8-Pro-V2-1:9": ("X8 Pro 1:9", 110, 470),
@@ -70,6 +71,7 @@ BUILDS = [  # id, title, profile (motor map), hip roll installed?
     ("robot", "On the robot", "hw_cem6", False),
     ("hw_cem6", "Build A · 6 × CEM-60", "hw_cem6", True),
     ("hw_v4", "Build B · X8-120 + X10-200", "hw_v4", True),
+    ("hw_final", "Final build", "hw_final", True),
 ]
 OWNED = {"EPS-CEM-60-V2": 4, "RMD-X10-V3-1:7": 4, "RMD-X8-Pro-V2-1:9": 12}
 """Motors bought in 2024 (user, 2026-10-16)."""
@@ -175,11 +177,18 @@ def main() -> int:
             "title": title,
             "slots": {s: next((m["builds"][bid] or {}).get("short", "not installed") for m in motors
                               if m["id"] == j) for s, j in (("Hip roll", "PG_left_leg_pitch"),
+                                                             ("Hip yaw", "PG_left_leg_roll"),
                                                              ("Hip pitch", "LL_hip_joint"),
-                                                             ("Knee", "LL_knee_actuator_joint"))},
+                                                             ("Knee", "LL_knee_actuator_joint"),
+                                                             ("Ankle", "LL_Revolute67"),
+                                                             ("Shoulder pitch", "LH_yaw"),
+                                                             ("Shoulder roll", "LH_pitch"),
+                                                             ("Arm twist", "LH_roll"),
+                                                             ("Elbow", "LH_elbow_joint"))},
             "buy": {MODEL[k][0]: n for k, n in buy.items()}, "spare": {MODEL[k][0]: n for k, n in spare.items()},
             "market": cost("market"), "quote": cost("quote") if quotes else None,
             "heavy_mass_kg": round(sum(e["mass_kg"] for e in heavy if e), 2),
+            "all_mass_kg": round(sum(m["builds"][bid]["mass_kg"] for m in motors if m["builds"][bid]), 2),
             "plant_mass_kg": round(cad_mass + sum(hw.motor_mass_offsets(profile).values()), 1) if hip_roll_on else None,
             "simulated": hip_roll_on,
         }

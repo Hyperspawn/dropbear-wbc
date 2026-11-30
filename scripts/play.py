@@ -55,6 +55,10 @@ parser.add_argument("--actuator_profile", default=None,
                     help="legacy / hw_v1 / hw_v1_cad; default: the run's run_info.json value (legacy if absent)")
 parser.add_argument("--robot_mass_kg", type=float, default=None,
                     help="measured total robot mass [kg] (see train.py); default: the run's run_info value (none: CAD + motors)")
+parser.add_argument("--hand_mass_kg", type=float, default=None,
+                    help="extra mass [kg] on each wrist body: a hand plus its payload (default: none)")
+parser.add_argument("--summary_out", type=Path, default=None,
+                    help="summary JSON path (default <run>/play_<stamp>.json)")
 parser.add_argument("--export", action="store_true", help="write ONNX / TorchScript / JSON sidecar")
 parser.add_argument("--export_dir", type=Path, default=None, help="default: <checkpoint dir>/exported")
 parser.add_argument("--video", action="store_true", help="record an mp4 (headless: sets --enable_cameras)")
@@ -184,12 +188,14 @@ def main() -> int:  # noqa: C901
         robot_mass_kg = run_robot_mass_kg(json.loads(p.read_text(encoding="utf-8"))
                                           for p in sorted(run_dir.glob("run_info*.json")))
     env_cfg.set_robot_mass(robot_mass_kg)
+    env_cfg.set_hand_mass(args.hand_mass_kg)
     if args.stop_model:
         env_cfg.enable_stop_model()
     if args.knee_band:
         env_cfg.enable_knee_band(*(float(x) for x in args.knee_band.split(",")))
     print(f"[INFO] actuator profile: {profile}; robot mass: "
-          f"{'default plant' if robot_mass_kg is None else f'{robot_mass_kg:.2f} kg'}", flush=True)
+          f"{'default plant' if robot_mass_kg is None else f'{robot_mass_kg:.2f} kg'}; hand mass: "
+          f"{args.hand_mass_kg or 0.0:.2f} kg", flush=True)
     # replay with the target clamp the run was trained with (docs/ISSUES.md #25)
     info_path = run_dir / "run_info.json"
     clamp = json.loads(info_path.read_text(encoding="utf-8")).get("target_clamp_margin_deg") if info_path.is_file() else None
@@ -275,7 +281,7 @@ def main() -> int:  # noqa: C901
         _mterm._update_metrics = _sampled_metrics
 
     summary: dict = {"checkpoint": str(ckpt), "motion_file": str(motion), "task": args.task, "num_envs": env.num_envs,
-                     "actuator_profile": profile, "robot_mass_kg": robot_mass_kg,
+                     "actuator_profile": profile, "robot_mass_kg": robot_mass_kg, "hand_mass_kg": args.hand_mass_kg,
                      "created": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
                      "default_pose_source": env_cfg.default_pose_source, "default_pose_note": pose_note}
     cmd_term = env.unwrapped.command_manager.get_term("motion")
@@ -622,7 +628,8 @@ def main() -> int:  # noqa: C901
         tel.save(tp, dt=unwrapped.step_dt, meta={"actuator_profile": profile, "checkpoint": str(ckpt),
                                                  "task": args.task, "motion": str(motion)})
         summary["telemetry"] = str(tp)
-    out_json = run_dir / f"play_{stamp}.json"
+    out_json = args.summary_out if args.summary_out is not None else run_dir / f"play_{stamp}.json"
+    out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
     print(json.dumps({"play_summary": summary, "summary_file": str(out_json)}), flush=True)
     if not args.video:

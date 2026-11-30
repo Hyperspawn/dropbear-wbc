@@ -1,7 +1,8 @@
 # Third-party code, models and data
 
-This project's own code, data, robot model and trained policies are licensed for **noncommercial use only** under the
-PolyForm Noncommercial License 1.0.0 (`LICENSE`); for commercial use, contact Hyperspawn ([hyperspawn.co](https://hyperspawn.co), priyanshu@hyperspawn.co). The project
+This project's own code is licensed for **noncommercial use only** under the PolyForm Noncommercial License 1.0.0
+(`LICENSE`); its data, robot model, trained policies, documentation and media under CC BY-NC-SA 4.0 (`LICENSE-ASSETS`).
+For commercial use, contact Hyperspawn ([hyperspawn.co](https://hyperspawn.co), priyanshu@hyperspawn.co). The project
 builds on, vendors, or downloads the following; their own licenses apply to those parts.
 
 ## Vendored / adapted code (in this repository)

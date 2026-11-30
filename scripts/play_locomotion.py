@@ -57,6 +57,8 @@ parser.add_argument("--actuator_profile", default=None,
                     help="ACTUATOR_PROFILES key; default: the loaded run's run_info.json value ('legacy' if absent)")
 parser.add_argument("--robot_mass_kg", type=float, default=None,
                     help="measured total robot mass [kg] (see train.py); default: the run's run_info value (none: CAD + motors)")
+parser.add_argument("--hand_mass_kg", type=float, default=None,
+                    help="extra mass [kg] on each wrist body: a hand plus its payload (default: none)")
 parser.add_argument("--seed", type=int, default=None)
 parser.add_argument("--export", action="store_true")
 parser.add_argument("--export_dir", type=Path, default=None, help="default: <run>/exported")
@@ -72,6 +74,11 @@ parser.add_argument("--out", type=Path, default=None, help="summary JSON (defaul
 parser.add_argument("--telemetry", type=Path, default=None,
                     help="per-motor telemetry NPZ of --telemetry_env (dashboard: tools/render_actuator_dashboard.py)")
 parser.add_argument("--telemetry_env", type=int, default=0)
+parser.add_argument("--scripted", action="store_true",
+                    help="every env follows --video_script (piecewise command) without recording a video")
+parser.add_argument("--record_rollout", type=Path, default=None,
+                    help="NPZ of every link pose of --telemetry_env per policy step (same keys as scripts/play.py "
+                    "--record_rollout): for kinematic re-rendering, e.g. the actuators page")
 parser.add_argument("--terrain", choices=("auto", "flat", "rough"), default="auto",
                     help="auto (default): the terrain the run was trained on (run_info 'terrain'); flat / rough override "
                     "(docs/TERRAIN.md)")
@@ -120,7 +127,7 @@ def main() -> int:  # noqa: C901
     from dropbear_wbc.tasks.tracking.export import latest_checkpoint, resolve_run_dir
 
     scenarios = _parse_scenarios(args.scenarios)
-    script = _parse_script(args.video_script) if (args.video or args.clean_video) else None
+    script = _parse_script(args.video_script) if (args.video or args.clean_video or args.scripted) else None
     env_cfg = load_entry_point(args.task, "env_cfg_entry_point")
     agent_cfg = load_entry_point(args.task, "rsl_rl_cfg_entry_point")
     run_dir = resolve_run_dir(args.log_root / args.experiment_name, args.load_run)
@@ -140,12 +147,14 @@ def main() -> int:  # noqa: C901
         robot_mass_kg = run_robot_mass_kg(json.loads(p.read_text(encoding="utf-8"))
                                           for p in sorted(run_dir.glob("run_info*.json")))
     env_cfg.set_robot_mass(robot_mass_kg)
+    env_cfg.set_hand_mass(args.hand_mass_kg)
     if args.stop_model:
         env_cfg.enable_stop_model()
     if args.knee_band:
         env_cfg.enable_knee_band(*(float(x) for x in args.knee_band.split(",")))
     print(f"[play_locomotion] actuator profile: {profile}; robot mass: "
-          f"{'default plant' if robot_mass_kg is None else f'{robot_mass_kg:.2f} kg'}", flush=True)
+          f"{'default plant' if robot_mass_kg is None else f'{robot_mass_kg:.2f} kg'}; hand mass: "
+          f"{args.hand_mass_kg or 0.0:.2f} kg", flush=True)
     # a run trained with gait shaping clamps the motor targets to the joint limits: evaluate with the same clamp
     infos = sorted(run_dir.glob("run_info*.json"))
     trained_terrain = next((json.loads(i.read_text(encoding="utf-8")).get("terrain") for i in infos
@@ -230,7 +239,7 @@ def main() -> int:  # noqa: C901
                                 resolution=parse_resolution(args.video_res), caption=caption.replace("\\n", "\n"))
     summary: dict = {"tool": "scripts/play_locomotion.py", "task": args.task, "checkpoint": str(ckpt),
                      "checkpoint_sha256": sha256_file(ckpt), "num_envs": num_envs, "steps": args.steps,
-                     "actuator_profile": profile, "robot_mass_kg": robot_mass_kg,
+                     "actuator_profile": profile, "robot_mass_kg": robot_mass_kg, "hand_mass_kg": args.hand_mass_kg,
                      "solver_iterations": [env_cfg.scene.robot.spawn.articulation_props.solver_position_iteration_count,
                                            env_cfg.scene.robot.spawn.articulation_props.solver_velocity_iteration_count],
                      "created": _dt.datetime.now().astimezone().isoformat(timespec="seconds")}
@@ -287,6 +296,20 @@ def main() -> int:  # noqa: C901
         from dropbear_wbc.isaac.telemetry import MotorTelemetry
 
         tel = MotorTelemetry(robot, env_id=args.telemetry_env, anchor_body=N.ANCHOR_BODY)
+    roll = None
+    if args.record_rollout is not None:
+        _re = args.telemetry_env
+        _origin = uw.scene.env_origins[_re].detach().cpu()
+        roll = {k: [] for k in ("joint_pos", "joint_vel", "body_pos_w", "body_quat_w")}
+
+        def _record_state() -> None:
+            d = robot.data
+            roll["joint_pos"].append(d.joint_pos[_re].detach().cpu().clone())
+            roll["joint_vel"].append(d.joint_vel[_re].detach().cpu().clone())
+            roll["body_pos_w"].append(d.body_link_pos_w[_re].detach().cpu() - _origin)
+            roll["body_quat_w"].append(d.body_link_quat_w[_re].detach().cpu().clone())
+
+        _record_state()
     obs, _ = env.get_observations()
     trace = []
     for step in range(args.steps):
@@ -317,6 +340,8 @@ def main() -> int:  # noqa: C901
         prev_contact = in_contact
         if tel is not None:
             tel.record(cmd=c[args.telemetry_env], contact=in_contact[args.telemetry_env])
+        if roll is not None:
+            _record_state()
         if step >= warm:
             m = live.float()
             acc["n"] += m
@@ -410,6 +435,20 @@ def main() -> int:  # noqa: C901
                                          "scenario": scenarios[env_scn[args.telemetry_env]][0] if script is None else
                                          "video_script", "env": args.telemetry_env})
         summary["telemetry"] = str(tp)
+    if roll is not None:
+        import numpy as np
+
+        rp = args.record_rollout if args.record_rollout.is_absolute() else _REPO / args.record_rollout
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(rp, fps=np.float32(1.0 / uw.step_dt),
+                            **{k: torch.stack(v).numpy().astype(np.float32) for k, v in roll.items()},
+                            joint_names=np.asarray(robot.joint_names), body_names=np.asarray(robot.body_names),
+                            meta=np.asarray(json.dumps({"source": "scripts/play_locomotion.py --record_rollout",
+                                                        "checkpoint": str(ckpt), "actuator_profile": profile,
+                                                        "env": args.telemetry_env,
+                                                        "video_script": args.video_script if script else None,
+                                                        "note": "frame 0 = initial state; kinematic re-rendering only"})))
+        summary["record_rollout"] = {"npz": str(rp), "frames": len(roll["joint_pos"])}
     out = args.out or (run_dir / f"play_{_dt.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.json")
     out = out if out.is_absolute() else _REPO / out
     out.parent.mkdir(parents=True, exist_ok=True)
