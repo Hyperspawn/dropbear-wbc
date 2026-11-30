@@ -25,6 +25,13 @@ Clocks:
       time even when the bridge is slower or faster than real time).
     * ``--clock wall``: fixed wall-clock period like the Unitree C++ deploy.
 
+Operator re-arm after an L4 trip (item 201): ``--rearm-file PATH``. Each newline-terminated nonce written to the file
+(``echo 7 > PATH``; decimal or 0x hex, the one the robot side was armed with) is one request: the runner deletes the
+file and calls ``DeployController.request_rearm`` once:
+accepted only after the robot side disarmed and re-armed, with no IMU / state / tilt fault and a nonce not used before;
+then MoveToDefault -> Hold. The runner never enters Policy again after a re-arm. A request present at start-up is
+deleted unused.
+
 Writes a JSONL step log and a JSON summary (loop rates, latency, per-motor
 tracking error, fall time from the privileged sim block when present).
 """
@@ -141,6 +148,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--no-motor-mode-fsm-gate", action="store_true",
                     help="disable the FSM L4 gate (Passive + latch when an armed motor reports mode != 1; item 157)")
     ap.add_argument("--motor-mode-grace-steps", type=int, default=None, help="override fsm.motor_mode_grace_steps")
+    ap.add_argument("--rearm-file", type=Path, default=None,
+                    help="operator re-arm after an L4 trip (item 201): 'echo NONCE > PATH' is one re-arm request "
+                         "(consumed; MoveToDefault -> Hold, never Policy); a request present at start is dropped")
     ap.add_argument("--motor-tau-gate", action="store_true",
                     help="enable the optional FSM POLICY gate on motor.tau_valid / age_us (item 314; default off)")
     ap.add_argument("--motor-tau-max-age-ms", type=float, default=None,
@@ -469,6 +479,30 @@ def _meta_list(meta: dict, key: str) -> list[str]:
     return [s.strip() for s in v.split(",") if s.strip()] if isinstance(v, str) else list(v)
 
 
+def _take_rearm_request(path: Path) -> int | str | None:
+    """Consume one operator re-arm request (item 201): the file holds one newline-terminated nonce (decimal or 0x hex).
+
+    Returns ``None`` when there is no complete request (absent, or not yet newline-terminated, i.e. still being
+    written); otherwise deletes the file and returns the nonce, or the raw text when it does not parse (the FSM refuses
+    it as ``nonce_invalid``). Deleting makes every write exactly one request.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if not text.endswith("\n"):
+        return None
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    text = text.strip()
+    try:
+        return int(text, 0)
+    except ValueError:
+        return text
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     summary: dict = {"status": "failed", "args": {k: str(v) for k, v in vars(args).items()}}
@@ -563,6 +597,8 @@ def main(argv=None) -> int:
         sched = WallSchedule(cfg.step_dt) if args.clock == "wall" else None
         timing_rows = [] if (sched is not None and args.timing_gate) else None
         seq_i = 0
+        if args.rearm_file is not None and _take_rearm_request(args.rearm_file) is not None:
+            print(f"[runner] ignored a re-arm request present at start-up ({args.rearm_file})", flush=True)
         stamp_fallback = None  # item 281: first frame whose stamp stopped being a same-host perf_counter stamp
         while not stop.flag:
             # ---- acquire the state for this step
@@ -619,6 +655,12 @@ def main(argv=None) -> int:
             if policy_at is not None and t >= policy_at and ctrl.state == FsmState.HOLD:
                 if ctrl.request(FsmState.POLICY, st, t, state_age_s=age_s):  # refused on an IMU, state or tilt fault: retry next step
                     policy_at = None
+            nonce = _take_rearm_request(args.rearm_file) if args.rearm_file is not None else None
+            if nonce is not None:
+                ok, why = ctrl.request_rearm(nonce, st, t, state_age_s=age_s)
+                print(f"[runner] t={t:6.3f}s re-arm request: {why}", flush=True)
+                if ok:
+                    policy_at = None  # item 201: a re-armed robot goes MoveToDefault -> Hold, never back to Policy
             a = time.perf_counter()
             cmd, info = ctrl.step(st, t, state_age_s=age_s)
             pub.Write(cmd)
@@ -644,6 +686,8 @@ def main(argv=None) -> int:
             state_lag_max = max(state_lag_max, float(info.extra.get("state_lag_s") or 0.0))
             if info.policy_ms:
                 policy_ms.append(info.policy_ms)
+            if info.extra.get("rearm_disarm_seen"):
+                print(f"[runner] t={t:6.3f}s robot side disarmed after the trip; re-arm possible", flush=True)
             for tr in info.transitions:  # all of this step's transitions (request + trip keep both, item 260)
                 transitions.append({"t": t, "tick": st.tick, "transition": tr})
                 print(f"[runner] t={t:6.3f}s {tr}", flush=True)
@@ -702,8 +746,8 @@ def main(argv=None) -> int:
                         "overall_max_abs_rad": float(np.abs(win).max())}
         mode_ok = motor_mode_enable_steps > 0 or args.no_motor_mode_gate or steps == 0
         status = "executed" if mode_ok else "failed"
-        if mode_ok and ctrl.latched is not None:
-            status = "tripped"  # FSM L4 gate fired: the robot side dropped a motor (item 157); not a clean run
+        if mode_ok and (ctrl.latched is not None or ctrl.trips):
+            status = "tripped"  # FSM L4 gate fired (item 157); stays "tripped" after an operator re-arm (item 201)
         if status == "executed" and stop.by_signal:
             status = "interrupted"  # item 270: a SIGINT/SIGTERM/SIGHUP stop is not a completed --duration run
         summary.update({
@@ -730,7 +774,8 @@ def main(argv=None) -> int:
             "motor_mode_gate": {"enabled": bool(cfg.fsm.motor_mode_gate),
                                 "grace_steps": int(cfg.fsm.motor_mode_grace_steps),
                                 "arm_timeout_s": cfg.fsm.motor_mode_arm_timeout_s,
-                                "latched": ctrl.latched, "refused": ctrl.refused},
+                                "latched": ctrl.latched, "refused": ctrl.refused,
+                                "trips": ctrl.trips, "rearms": ctrl.rearms},
             "loop_timing": sched.summary() if sched is not None else None,
             "final_fsm": ctrl.state.value, "subscriber": sub.stats, "publisher": pub.stats, "keepalives": keepalives,
             "privileged_terms": ctrl.obs_builder.privileged_terms if ctrl.obs_builder else [],

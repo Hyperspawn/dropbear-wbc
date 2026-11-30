@@ -236,6 +236,17 @@ Entering POLICY does three things:
 Unitree switches states with the remote (`wireless_remote`). The runner uses a schedule: Passive for `--passive-s`, then
 MoveToDefault, then Hold, then (policy mode) Policy after `--hold-s`.
 
+*Item 201:* operator re-arm after an L4 motor-mode trip (latched PASSIVE). Sequence: (1) the robot side disarms (every
+gated motor reports `mode != 1` on a step after the trip; HAL `disarm()`); (2) the robot side is armed again with a
+fresh nonce (HAL `arm(nonce)`, all gated motors back at `mode == 1`); (3) `DeployController.request_rearm(nonce, ...)`
+clears the latch and enters MOVE_TO_DEFAULT -> HOLD, never POLICY. It is refused (latch kept, transition
+`passive->rearm refused(<reason>)`) on `not_latched`, `nonce_invalid`, `nonce_reused` (a nonce is accepted once per
+controller), `not_disarmed`, `not_rearmed`, or a trip cause still present (`imu_*`, `motor_tau_*`, `state_*`,
+`bad_orientation`). Runner: `--rearm-file PATH`; `echo NONCE > PATH` (one newline-terminated nonce, decimal or 0x hex)
+is one request, consumed (deleted) by the runner; a request present at start-up is dropped unused. After a re-arm the runner stays in HOLD; the summary keeps
+`status: tripped` and lists `motor_mode_gate.trips` / `motor_mode_gate.rearms`. The FSM cannot check that its nonce is
+the one the HAL armed with: LowState carries no arm nonce yet.
+
 ### 6.2 Clocks, rates and logs
 
 - `--clock sim` (default): one control step whenever the LowState tick has advanced by `step_dt / tick_dt` (10) ticks.
