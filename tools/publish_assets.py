@@ -33,12 +33,18 @@ POLICIES = {
     "lafan_cyclic_nostate_v1i_kstop_feet": (f"{R}/dbw1/logs/rsl_rl/dropbear_tracking/*_lafan_cyclic_nostate_v1i_kstop_feet", 3100),
     "vel_rough_v1i_b": (f"{R}/dbw0/logs/rsl_rl/dropbear_velocity/2026-09-26_08-52-39_vel_rough_v1i_b", 5500),
     "vel_hw_v1_gait3b_ft": (f"{R}/dbw0/logs/rsl_rl/dropbear_velocity/2026-09-25_09-46-22_vel_hw_v1_gait3b_ft", 1300),
+    # October 2026, Build B motors (hw_v4: X8-120 hips, X10-200 knees, X8 Pro ankles), trained without hands
+    "vel_push_v4": (f"{R}_s8/dbw0/logs/rsl_rl/dropbear_velocity/2026-10-19_00-00-00_vel_push_v4", 16050),
+    "lib_v4_safe": (f"{R}_s7/dbw1/logs/rsl_rl/dropbear_tracking_library/2026-10-17_12-37-51_lib_v4_safe", 27200),
+    "lib_v4_cool": (f"{R}_s7/dbw0/logs/rsl_rl/dropbear_tracking_library/2026-10-17_18-18-35_lib_v4_cool", 27000),
+    "vel_arms_x8_v4": (f"{R}_s9/dbw2/logs/rsl_rl/dropbear_velocity/2026-10-20_00-00-02_vel_arms_x8_v4", 22200),
 }
 MEDIA = ["live_final_dashboard", "live_kimodo1_dashboard", "live_text_demo3_dashboard", "kimodo_gen_wave_cem60_dashboard",
          "kimodo_walk_froude_allfix_smooth_5800_dashboard", "kimodo_walk_hwpass_3184_dashboard",
          "lafan_walk_smooth_elbow_8000_dashboard", "lafan_walk_deployable_kstop_feet_3100_dashboard",
          "lafan_walk_4way_compare", "rough_terrain_b_5500_dashboard", "gait3b_ft_1200_dashboard",
-         "asap_walk_hw_reg_4700_dashboard", "take102_reference_vs_cloud_policy"]
+         "asap_walk_hw_reg_4700_dashboard", "take102_reference_vs_cloud_policy",
+         "dropbear_s8_push_terrain", "dropbear_s9_arms"]
 MOTIONS = ["data/motions_v6ts/kimodo_gen/*", "data/motions_v6ts/kimodo_g1/*", "data/motions_v6ts/asap_g1/*",
            "data/motions_cyclic/kimodo_walk*", "data/motions_gen/raw/**/*", "data/motions_gen/kimodo_g1/*"]
 DATASETS = ["data/groot/dropbear_tabletop_push_v1/**/*"]
@@ -97,8 +103,12 @@ def main() -> int:
         e["sha256"] = sha256(p)
     if items[0]["group"] == "usd" and items[0]["sha256"] != _paths.USD_SHA256:
         raise SystemExit(f"USD {items[0]['src']} sha256 {items[0]['sha256'][:12]} is not the contract plant")
+    # publishing some groups keeps the other groups' entries (they are already on the Hub)
+    mpath = REPO / "assets_manifest.json"
+    kept = [f for f in json.loads(mpath.read_text(encoding="utf-8"))["files"] if f["group"] not in groups] \
+        if mpath.is_file() else []
     manifest = {"schema": "dropbear-wbc-assets-v1", "hf_repo": args.repo, "hf_repo_type": "model",
-                "files": [{k: e[k] for k in ("group", "hf", "dst", "bytes", "sha256")} for e in items]}
+                "files": kept + [{k: e[k] for k in ("group", "hf", "dst", "bytes", "sha256")} for e in items]}
     (REPO / "assets_manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     by = {}
     for e in items:

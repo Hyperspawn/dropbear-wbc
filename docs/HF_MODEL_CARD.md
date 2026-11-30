@@ -1,7 +1,5 @@
 ---
-license: other
-license_name: polyform-noncommercial-1.0.0
-license_link: https://github.com/Hyperspawn/dropbear-wbc/blob/main/LICENSE
+license: cc-by-nc-sa-4.0
 tags:
   - robotics
   - humanoid
@@ -47,14 +45,37 @@ kinematic loops. They are not measurements on the real robot.
 | `vel_rough_v1i_b/model_5500` | velocity, rough terrain (blind) | no motion data (reinforcement learning only) | `hw_v1i` | HW gate PASS, 0 falls; limps, knees near the extension stop |
 | `vel_hw_v1_gait3b_ft/model_1300` | velocity, flat | no motion data | `hw_v1` | flat-ground gait-shaped walker |
 
+### October 2026: Build B motors
+
+Trained on `hw_v4` (Build B: X8-120 at hip roll and hip pitch, X10-200 knees, X10 1:7 hip yaw, X8 Pro ankles and arms),
+**without hands**. Dropbear v2's final motors (`hw_final`) differ at the ankles, hip yaw, shoulders and elbow; the v2
+retrain with 1 kg hands is the next run. Results are in the repository's `docs/ACTUATORS.md` section 2 and
+`docs/RESULTS.md`.
+
+| run / checkpoint | task | what it is | verified result (sim) | recipe |
+|---|---|---|---|---|
+| `vel_push_v4/model_16050` | velocity, rough + pushes (blind) | the default walker: pushes up to 0.6 m/s every 4-8 s, steps to 15 cm, slopes to 19 deg | 0 falls in 18 walking runs without hands; walking survives 86-90 % of shoves | `tools/brev/run_session8.sh` line `vel_push_v4` (warm start `vel_rough_v4_safe/10950`, seed 801); ~8.5 GPU-hours, one RTX 6000 Ada |
+| `lib_v4_safe/model_27200` | tracking library, no-state obs | the motion-library tracker | completes 98 of 138 `accepted_v7gen` clips without a fall on Build B | `tools/brev/run_session7.sh` line `lib_v4_safe` (init `lib_v4_h/23800`, seed 711); ~7.3 GPU-hours |
+| `lib_v4_cool/model_27000` | tracking library, no-state obs | the same tracker trained with a motor-heat penalty | keeps every motor under 0.6x rated on a typical clip with 1 kg hands (earlier final profile) | `tools/brev/run_session7.sh` line `lib_v4_cool`; ~1.5 GPU-hours on top of `lib_v4_safe` |
+| `vel_arms_x8_v4/model_22200` | velocity, pushes, arms free | a walker that balances with its arms (`hw_v4_arms`: X8-120 at shoulder pitch and roll) | with 1 kg hands: no falls; every motor at most 0.56x rated except the left hip roll at 0.70x (earlier final profile) | `tools/brev/run_session9.sh` line `vel_arms_x8_v4` (seed 921); ~10.5 GPU-hours |
+
+Play any of them: `python scripts/play_locomotion.py --task Dropbear-Velocity-Flat-Play-v0 --checkpoint
+assets/policies/vel_push_v4/model_16050.pt` (walkers) or `python scripts/play.py --task
+Dropbear-Tracking-Library-NoState-Play-v0 --motion_library data/motions_v6ts/libraries/accepted_v7gen_public.json
+--checkpoint assets/policies/lib_v4_safe/model_27200.pt` (trackers), after
+`python tools/fetch_assets.py`; the actuator profile, calibration and clamp come from the `run_info*.json` next to each
+checkpoint. Every training flag is in the session script line and in `params/env.yaml` / `params/agent.yaml`.
+
 `hw_v1` = datasheet motor map; `hw_v1i` = + 4-step (20 ms) target ramp; `hw_v1ie` = + stiffer elbow gains. "HW gate" =
 `tools/telemetry_issue_scan.py` (fails on falls, thermal overload, clipping, over-speed, hard-stop loading, skids,
 slips, scuffs).
 
 ## Licenses and provenance
 
-- **This repository** (plant USD, policies, videos, datasets) and the code that produced it: **noncommercial use only**,
-  PolyForm Noncommercial License 1.0.0 (`LICENSE`). **For commercial use, contact Hyperspawn**: [hyperspawn.co](https://hyperspawn.co), priyanshu@hyperspawn.co.
+- **This repository** (plant USD, policies, videos, datasets): **noncommercial use only**, CC BY-NC-SA 4.0 (share and
+  remix noncommercially, with credit, under the same terms). The code that produced it: PolyForm Noncommercial License
+  1.0.0. **For commercial use, contact Hyperspawn**: [hyperspawn.co](https://hyperspawn.co), priyanshu@hyperspawn.co.
+  Files published before 2026-11-30 keep the terms they were published under.
 - **Motions** here: retargeted from Kimodo-generated / Kimodo G1 motions (outputs of NVIDIA Kimodo-G1 under the NVIDIA
   Open Model License) and ASAP motions (MIT); the retargeted clips are this project's (noncommercial). Clips from LAFAN1 (CC BY-NC-ND 4.0), NVIDIA BONES-SEED sample data (evaluation license) and
   unitree_rl_lab dance mocap are **not** included; the repository documents how to rebuild them from your own download.

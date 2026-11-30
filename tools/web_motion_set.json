@@ -1,0 +1,98 @@
+[
+ {
+  "tag": "stand",
+  "clip": "stand",
+  "label": "Standing",
+  "frames": 501
+ },
+ {
+  "tag": "walk",
+  "clip": "walk_normal_ts1.19_v6",
+  "label": "Walk",
+  "frames": 356
+ },
+ {
+  "tag": "walk_brisk",
+  "clip": "walk_brisk_ts1.19_v6",
+  "label": "Brisk walk",
+  "frames": 356
+ },
+ {
+  "tag": "celebrate",
+  "clip": "celebrate_ts1.19_v6",
+  "label": "Celebration",
+  "frames": 237
+ },
+ {
+  "tag": "disco",
+  "clip": "disco_ts1.19_v6",
+  "label": "Disco",
+  "frames": 296
+ },
+ {
+  "tag": "dance_step",
+  "clip": "dance_step_ts1.19_v6",
+  "label": "Dance step",
+  "frames": 356
+ },
+ {
+  "tag": "squat",
+  "clip": "motions_raw_tairantestbed_smpl_video_squat_level3_filter_amass_ts1.19_v6",
+  "label": "Deep squat",
+  "frames": 365
+ },
+ {
+  "tag": "lunge",
+  "clip": "lunge_ts1.19_v6",
+  "label": "Lunge",
+  "frames": 296
+ },
+ {
+  "tag": "jump",
+  "clip": "motions_raw_tairantestbed_smpl_video_jump_forward_level2_filter_amass_ts1.19_v6",
+  "label": "Jump forward",
+  "frames": 211
+ },
+ {
+  "tag": "side_jump",
+  "clip": "motions_raw_tairantestbed_smpl_video_side_jump_level3_filter_amass_ts1.19_v6",
+  "label": "Side jump",
+  "frames": 217
+ },
+ {
+  "tag": "kick",
+  "clip": "motions_raw_tairantestbed_smpl_video_kick_level1_filter_amass_ts1.19_v6",
+  "label": "Kick",
+  "frames": 235
+ },
+ {
+  "tag": "jumping_jacks",
+  "clip": "jumping_jacks_slow_ts1.19_v6",
+  "label": "Jumping jacks",
+  "frames": 296
+ },
+ {
+  "tag": "pick_up",
+  "clip": "big_light_one_hand_pick_up_front_low_R_005__A508_ts1.19_v6",
+  "label": "Pick up",
+  "frames": 451
+ },
+ {
+  "tag": "arm_circles",
+  "clip": "arm_circles_ts1.19_v6",
+  "label": "Arm circles",
+  "frames": 296
+ },
+ {
+  "tag": "one_leg",
+  "clip": "motions_raw_tairantestbed_smpl_video_single_foot_balance_level1_filter_amass_ts1.19_v6",
+  "label": "One-leg balance",
+  "frames": 431
+ },
+ {
+  "tag": "cheer",
+  "clip": "cheer_ts1.19_v6",
+  "label": "Cheer",
+  "frames": 237
+ }
+]

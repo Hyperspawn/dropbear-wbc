@@ -19,6 +19,7 @@
   --x10v4: #f0a33c;
   --x10: #3cc4e4;
   --x8: #a98dff;
+  --x6: #ffd166;
   --none: #5d6573;
   --neck: #9db59e;
   --warn: #f5c84b;
@@ -116,7 +117,7 @@ td.k { color: var(--muted); white-space: nowrap; }
 
     <div class="seg" id="seg" role="group" aria-label="Which motors to show"></div>
 
-    <h2>The two builds</h2>
+    <h2>The builds</h2>
     <div class="tablewrap"><table id="builds"></table></div>
 
     <h2>Selected motor</h2>
@@ -128,8 +129,8 @@ td.k { color: var(--muted); white-space: nowrap; }
 
     <h2>Still to confirm</h2>
     <ol class="qs">
-      <li><b>CEM-60 at 48 V:</b> its torque-speed curve. The sheet says 24 V, 4 A, 96 W, which can't give 60 N·m at 60 rpm.</li>
-      <li><b>CEM-60 gear ratio</b> (30:1 assumed, the drawing says 50:1), rotor inertia and back-drive torque.</li>
+      <li><b>Fit of the final build:</b> X8-120 at hip yaw and both shoulder joints, X6-60 at the ankles and arm twist, X10-200 at the elbow. Each is a different size from the motor there now.</li>
+      <li><b>Elbow linkage:</b> its 4.8× speed-up multiplies the hand's load on the motor. A lower ratio would let a small motor do the elbow.</li>
       <li><b>X10-200:</b> price, and whether a CAN version exists (our bus is CAN).</li>
       <li><b>V4 "Moment of Inertia":</b> rotor-side or not? It changes the simulated leg inertia.</li>
       <li><b>On the robot:</b> where the shoulders and wrists stop, and the robot's weight.</li>
@@ -152,7 +153,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 const D = window.DATA;
 const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
-const COLOR = { "CEM-60": "--cem", "X8-120": "--x8v4", "X10-200": "--x10v4", "X10 1:7": "--x10", "X8 Pro 1:9": "--x8" };
+const COLOR = { "CEM-60": "--cem", "X8-120": "--x8v4", "X10-200": "--x10v4", "X10 1:7": "--x10", "X8 Pro 1:9": "--x8", "X6-60": "--x6" };
 const colorOfEntry = (e) => css(e ? COLOR[e.short] || "--fg" : "--none");
 const usd = (v) => (v == null ? "?" : "$" + v.toLocaleString("en-US"));
 let build = "robot";
@@ -161,7 +162,7 @@ if (!D.builds.some(([id]) => id === build)) build = "robot";
 
 document.getElementById("sub").innerHTML =
   `Every motor at its real joint in the simulated robot (plant <span class="mono">${D.usd_sha256.slice(0, 8)}</span>). ` +
-  `Torque and speed are at the motor's output shaft. Switch views to compare the robot today with the two builds for the hips and knees.`;
+  `Torque and speed are at the motor's output shaft. Switch views to compare the robot today, the two leg builds and the final build.`;
 
 // ---------- build switch + summary ----------
 const seg = document.getElementById("seg");
@@ -178,12 +179,13 @@ function summaryTable() {
   const dotted = (s) => `<span class="dot${s === "not installed" ? " hollow" : ""}" style="--c:${css(COLOR[s] || "--none")}"></span>${s}`;
   const list = (o) => Object.entries(o).map(([k, n]) => `${n} × ${k}`).join("<br>") || "–";
   let t = head;
-  for (const slot of ["Hip roll", "Hip pitch", "Knee"]) t += row(slot, (s) => dotted(s.slots[slot]));
+  for (const slot of Object.keys(S[ids[0]].slots)) t += row(slot, (s) => dotted(s.slots[slot]));
   t += row("To buy", (s) => list(s.buy));
   t += row("Market price", (s) => (Object.keys(s.buy).length ? usd(s.market.usd) + (s.market.complete ? "" : " +") : "–"));
   if (D.has_quotes) t += row("Your price", (s) => (Object.keys(s.buy).length ? usd(s.quote.usd) + (s.quote.complete ? "" : " + X10-200") : "–"));
   t += row("Left over", (s) => list(s.spare));
   t += row("Hip + knee motors", (s) => s.heavy_mass_kg + " kg");
+  t += row("All 22 motors", (s) => s.all_mass_kg + " kg");
   t += row("Robot mass in sim", (s) => (s.plant_mass_kg ? s.plant_mass_kg + " kg" : "not simulated"));
   document.getElementById("builds").innerHTML = t;
 }

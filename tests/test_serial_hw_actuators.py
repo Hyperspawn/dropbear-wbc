@@ -26,13 +26,29 @@ def test_legacy_reproduces_shipped_json(jac_si):
             assert leg[jn][k] == pytest.approx(s[k], rel=1e-6), (jn, k)
 
 
-# v4_arms_2026_10_20 is a sim study with X8-120 shoulders (120 N*m peak), deliberately stronger than the legacy 40 N*m arms
-@pytest.mark.parametrize("map_name", sorted(m for m in hw.JOINT_MOTOR_MAPS if m != "v4_arms_2026_10_20"))
+# v4_arms_2026_10_20 (sim study) and final_2026_11_29 (the final build) have X8-120 shoulders (120 N*m peak) and, in the
+# final build, an X6-60 arm twist and an X10-200 elbow: deliberately stronger arms than the legacy 40 N*m surrogate
+STRONG_ARM_MAPS = ("v4_arms_2026_10_20", "final_2026_11_29")
+
+
+@pytest.mark.parametrize("map_name", sorted(m for m in hw.JOINT_MOTOR_MAPS if m not in STRONG_ARM_MAPS))
 def test_hw_surrogate_never_stronger_than_legacy_and_heavier_geared(jac_si, map_name):
     jac, si = jac_si
     leg, sur = sh.legacy_surrogates(jac, si), sh.hw_surrogates(jac, si, map_name)
     for jn in si:
         assert 0 < sur[jn]["effort_rated"] < sur[jn]["effort_peak"] <= leg[jn]["effort"] + 1e-6, jn
+        assert sur[jn]["armature"] > leg[jn]["armature"], jn
+        assert sur[jn]["velocity"] > 0 and sur[jn]["motors"], jn
+
+
+@pytest.mark.parametrize("map_name", STRONG_ARM_MAPS)
+def test_strong_arm_maps_exceed_legacy_only_in_the_arms(jac_si, map_name):
+    jac, si = jac_si
+    leg, sur = sh.legacy_surrogates(jac, si), sh.hw_surrogates(jac, si, map_name)
+    stronger = {jn for jn in si if sur[jn]["effort_peak"] > leg[jn]["effort"] + 1e-6}
+    assert stronger and all(jn.split("_", 1)[1].startswith(("shoulder", "elbow")) for jn in stronger), stronger
+    for jn in si:
+        assert 0 < sur[jn]["effort_rated"] < sur[jn]["effort_peak"], jn
         assert sur[jn]["armature"] > leg[jn]["armature"], jn
         assert sur[jn]["velocity"] > 0 and sur[jn]["motors"], jn
 

@@ -435,3 +435,96 @@ Video: `logs/reels/dropbear_amp_local.mp4`.
   - Session 11 therefore keeps the arm penalty only.
   - Arm-hip coupling fell to 0.1-0.3 in 5c (human 0.43-0.89) while the elbows moved 6-8°. Five hundred local
     iterations are noisy; the cloud runs decide.
+
+## 2026-11-29: the final actuator build
+
+The final build is profile `hw_final` ([ACTUATORS.md](ACTUATORS.md) section 1):
+- legs: Build B with an X8-120 at hip yaw and X6-60 ankles;
+- arms: X8-120 shoulders, X6-60 arm twist, X10-200 elbow, X8 Pro wrist.
+
+Checked locally on the RTX 4080 laptop with existing policies replayed unchanged (no retrain), with and without hand
+mass at the wrists (`--hand_mass_kg`). Tools: `tools/arm_load_test.py`, `tools/eval_final_build.sh`,
+`tools/final_build_report.py`. Results: `logs/arm_load/`, `logs/final_build/REPORT.md`.
+
+- **Arms holding poses** (full closed-loop plant, base fixed, motor limits lifted, left arm):
+  - with a 1 kg hand, the arm straight out to the side or front needs 16.8 N·m at the shoulder. That is 1.7× the X8
+    Pro's rating (shoulder roll), 1.1× the X10 1:7's (shoulder pitch) and 0.39× the X8-120's. With a 2 kg object
+    added, the X8-120 is at 0.64×.
+  - The elbow motor needs 26 N·m to hold the bare forearm level and 35 N·m with a 1 kg hand, because the linkage speeds
+    the elbow up 3.5–5.3×: 2.5× and 3.5× the X8 Pro's rating, 0.58× the X10-200's.
+- **The right elbow binds in the plant USD.** It needs about 1.8× the left's motor torque in every pose, even hanging,
+  so earlier right-elbow overloads are partly a model artifact. Cause (found 2026-11-30): the forearm's forked rear
+  hanger is closed by two loop joints (`Revolute125`, `Revolute127`) whose anchors sit 2.3–4.7 mm off the pin they share
+  in the CAD, 3.06 mm apart on the right vs 1.46 mm on the left, so the two plates fight once the elbow moves (closures
+  open 0.76 / 0.51 mm right vs 0.42 / 0.27 mm left, 95th percentile over the 17 motions). Fix: both anchors on the
+  forearm bearings' axis (ACTUATORS.md 2.4).
+- **Library tracker** (`lib_v4_safe/27200`, 138 clips, scored on the clips completed without a fall: 98 on Build B, 92–97
+  on the final build):
+  - ankles go from X8 Pro 1.43 typical / 1.84 hardest, at the 25 N·m peak, to X6-60 0.74–0.84 / 1.13–1.21;
+  - elbows go from X8 Pro 1.47 / 2.50 to X10-200 0.29–0.36 / 0.66–0.92;
+  - shoulders go to at most 0.16 / 0.47;
+  - hip yaw: the X10 1:7 hit its peak on march with hands (0.55 / 1.10 with 2 kg); the X8-120 is at 0.19 / 0.39.
+  - Still over the margin on the hardest clip only: knee and hip pitch on squats (1.0–1.14) and the ankle "B" motors on
+    walking turns (1.0–1.21). The heat-aware tracker (`lib_v4_cool/27000`) keeps those at 0.63–0.83.
+- **Walker** (`vel_push_v4/16050`, 1 kg hands, no falls):
+  - ankles go from 0.72–0.84 (torque cut 0.6–1.4 % of the time) to 0.37–0.52;
+  - the knee goes from 0.43–0.50 to 0.55–0.64, because the robot is about 6 kg heavier;
+  - hip yaw on the final X8-120 is at 0.09–0.12 (`logs/final_build/v2/`).
+- **Push test, one run:** walking survives 91 % (Build B 86–90 %) and standing 80 % (84–89 %), weaker from behind. Not
+  retrained for the heavier robot.
+- The batch script's runs had the X10 1:7 at hip yaw. The 2 kg library rerun and the walker rerun
+  (`logs/final_build/v2/`) have the final X8-120 there.
+
+**Fit check and two revised picks (same day).** [dropbear_cad](https://github.com/Hyperspawn/dropbear_cad) `tools/actuator_fit.py` put every candidate motor on
+its joint axis in the CAD at datasheet size. An X8-120 at shoulder pitch is 26 mm longer than the X10 1:7 and runs 24 mm
+into the neck stepper mount; the X10-200 runs 13 mm. An X6-60 at the arm twist runs 12.5 mm into the elbow motor. So the
+final profile now has the **X10-200 at shoulder pitch** and **keeps the X8 Pro at the twist** (0.45x rated holding a 1 kg
+hand). Still needing bracket changes: ankles 5 mm, shoulder pitch 13 mm, elbow 12.5 mm. Reruns on that profile
+(`logs/final_build/v3/`): library typical/hardest with 1 kg hands: ankle 0.77/1.23, knee 0.67/1.07, hip pitch
+0.38/1.12, every arm motor at most 0.14 typical. With 1 kg hands the unchanged walker falls in about 1 run in 20 on either motor set (final 5
+of 90 over three runs, Build B 2 of 36 on the same seed), mostly on the sideways step: hand weight on a walker
+trained without hands, not the motors. The retrain with hands has to clear it. Mk.14 of the panels is generated around the final motors (`CARAPACE_ROBOT_DATA`).
+
+**CAD revision with the motors' official 3D models (same day, evening).** dropbear_cad `docs/CAD_FINAL_HARDWARE.md`
+and `out/cad/REPORT.md`. MyActuator's STEP models (X8-120, X6-60, X10-200 V4.1; match the drawings to 0.02 mm) went
+into the CAD and every bracket they touch was re-made as a solid (`tools/cad_redesign.py`: clearance cuts, a mount
+ring on each motor's real bolt circle fused into the bracket that held the old motor, a hub pad on the driven part,
+aluminium plates re-machined). Three changes to the build:
+- **Elbow: X8-120, not X10-200** (map `final_2026_11_29` updated, `tests/test_final_build.py`). The X10-200's Ø124
+  housing runs 9.5 mm into the twist motor and a steel linkage bearing. The X8-120 holds a 1 kg hand at 0.82× its
+  rating in the worst pose (over the 0.6× hold rule); scaled library loads about 0.20 / 0.64 typical / hardest. The
+  lower-ratio elbow linkage is the way back to margin. Buy list: 10 × X8-120, 4 × X10-200, 4 × X6-60.
+- **Shoulder pitch: the whole arm moves out 15.7 mm** with the X10-200 so its back clears the neck steppers (CAD and
+  replays only; the plant USD still has the old shoulder).
+- **Three printed parts become machined 7075 aluminium** (finite elements, `tools/fea_parts.py`, solid PLA, 25 MPa
+  allowable): the ankle cranks (`calf_motor_driver_ext`; up to 49 N·m from the X6-60 over a 40 mm arm: 102–129 MPa in
+  PLA, 2.8–3.5x margin in 7075) and the hip-roll / hip-pitch hubs (`yaw_waist_adapter_motor_exal`; 1.6 kN and 146 N·m
+  bending in a lunge, PLA bolt holes at 23–29 MPa). The other new mount rings and hub pads pass at 2.8–13x on the
+  conservative screen in the motions (von Mises against PLA's across-layer strength), and at 3.5x or more even printed
+  the worst way (the solver's stress directions against PLA's strengths across and within layers). The hip-pitch mount
+  was the exception (1.2x screen, 2.3x worst print direction): its ring had been over-cleared for the hip-yaw hub,
+  and with the ring restored for the leg's real travel (2026-11-30, +7 g) it has 2.3–2.7x / 4.2x. Both sides run; the
+  right elbow parts are lower (hub 1.7x / 3.6x flat) only because the plant's right elbow binds. Crank B's "192 MPa
+  corner" was the rigid rod-pin support: 118–136 MPa 2 mm from it (two meshings), under 7075's fatigue limit.
+- **Moving parts** (`tools/cad_sweep.py`, 17 motions): the only new contact is at the ankles: the ankle-B X6-60's
+  back runs into the 290 mm tie rod while walking, up to 2.9 mm (left) / 5.7 mm (right), 414 / 613 mm3 (today's X8 Pro
+  keeps 4-5 mm). An earlier pass said "7.7 mm in jumping jacks, about 1 mm in big moves": it measured at the first
+  frame of contact only, and posed the rods with PhysX's rotations, in which a tie rod spins freely about its length
+  (its top pin is a loop joint outside the articulation; up to 180 deg in the recordings). Rods are now placed from
+  their end points (dropbear_cad `cadlib.RodPlacer`). Fix in the CAD (`tools/ankle_b_offset.py`): ankle motor B,
+  its crank, the sensor arm on its axis and the 210 mm rod's top move 10 mm outboard; the printed plate becomes a
+  standoff (+12 g), the 210 mm rod turns 2.7 deg with its length unchanged, 6.9 / 3.6 mm clearance, no new contact.
+  What this plant does not have: the moved ankle differs from the simulated one by at most 0.22 / 0.29 mm of rod
+  length = 0.34 / 0.58 deg of motor B's angle (L / R, every frame of the 17 motions; `tools/ankle_b_linkage.py`). The
+  rod's top joint reaches 2.7 / 3.1 deg off square to its pin (2.1 / 2.3 before the move); the unchanged 290 mm rods
+  already reach 1.8 / 3.0 deg, so the move needs no different top joint.
+  Panels regenerated around it (Mk.16).
+- **Skateboard bearings** (dropbear_cad `tools/bearing_check.py`: the CAD's 30 608s and 18 arm 6 mm bearings, each
+  matched to its joint and loaded with that joint's PhysX force over the 17 motions): three leg pivots exceed one 608's
+  static rating (C0 1.37 kN) at peak. Left: Revolute29 and Revolute119 (knee four-bar) 2.1 kN, Revolute88 (foot)
+  2.4 kN, all in the lunge. Right: Revolute88 1.6 kN, the knee pivots 1.3 kN (brisk walk). 95th percentile 0.4-0.45 C0;
+  every other bearing under 0.15 C0. Fix: two 608s per pivot (the BOM has 48, the CAD 30) or a 6001 / 6201, and
+  metal-sleeved seats. Loop joints carry no measured force (not rated).
+The motions behind the loads: `tools/record_web_motions.sh` (walker + 16 library clips, hw_final, 1 kg hands, 0 falls;
+`logs/web_motions/`), also the data of the website's Actuator Lab. Moving parts: `tools/cad_sweep.py` posed all 630
+CAD parts with those recordings.

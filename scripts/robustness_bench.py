@@ -42,6 +42,8 @@ parser.add_argument("--checkpoint", type=Path, required=True, help="model_*.pt o
 parser.add_argument("--actuator_profile", default=None, help="default: the run's run_info")
 parser.add_argument("--robot_mass_kg", type=float, default=None,
                     help="measured total robot mass [kg] (see train.py); default: the run's run_info value (none: CAD + motors)")
+parser.add_argument("--hand_mass_kg", type=float, default=None,
+                    help="extra mass [kg] on each wrist body: a hand plus its payload (default: none)")
 parser.add_argument("--stop_model", action="store_true", help="explicit end-stop springs (policies trained with it)")
 parser.add_argument("--knee_band", default=None, help="'stiffness,engage_deg' knee elastic (see train.py)")
 parser.add_argument("--solver_iters", type=int, nargs=2, default=[32, 4], metavar=("POS", "VEL"))
@@ -152,6 +154,7 @@ def main() -> int:  # noqa: C901
 
     robot_mass_kg = args.robot_mass_kg if args.robot_mass_kg is not None else run_robot_mass_kg(infos[::-1])
     env_cfg.set_robot_mass(robot_mass_kg)
+    env_cfg.set_hand_mass(args.hand_mass_kg)
     if args.stop_model:
         env_cfg.enable_stop_model()
     if args.knee_band:
@@ -327,7 +330,7 @@ def main() -> int:  # noqa: C901
                   flush=True)
 
     out = {"tool": "scripts/robustness_bench.py", "mode": args.mode, "checkpoint": str(ckpt),
-           "checkpoint_sha256": sha256_file(ckpt), "actuator_profile": profile, "robot_mass_kg": robot_mass_kg,
+           "checkpoint_sha256": sha256_file(ckpt), "actuator_profile": profile, "robot_mass_kg": robot_mass_kg, "hand_mass_kg": args.hand_mass_kg,
            "stop_model": bool(args.stop_model),
            "knee_band": args.knee_band, "solver_iterations": args.solver_iters, "mass_kg": mass,
            "repeats": args.repeats, "repeat_jitter_s": args.repeat_jitter_s,

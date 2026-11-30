@@ -88,14 +88,39 @@ def unmodelled_mass_kg(profile: str, robot_mass_kg: float) -> float:
     return float(check_robot_mass_kg(robot_mass_kg)) - cad_total_mass_kg() - motor_swap_delta_kg(profile)
 
 
-def plant_mass_offsets(profile: str, robot_mass_kg: float | None = None) -> dict[str, float]:
+WRIST_BODIES: tuple[str, str] = ("LH_shoulder_ex_al_interface_1", "RH_shoulder_ex_al_interface_1")
+"""The bodies after the wrist-roll motors: the CAD's servo bank that ends each arm (0.65 kg, centre of mass about 9.5 cm
+beyond the wrist joint, where a hand's would be). A hand is modelled as extra mass on these (``--hand_mass_kg``)."""
+HAND_MASS_LIMITS_KG: tuple[float, float] = (0.0, 5.0)
+"""Plausible extra mass per hand [kg] (hand + payload)."""
+
+
+def check_hand_mass_kg(hand_mass_kg: float | None) -> float | None:
+    """``None`` passes through; a number must be finite and inside :data:`HAND_MASS_LIMITS_KG`."""
+    if hand_mass_kg is None:
+        return None
+    m = float(hand_mass_kg)
+    lo, hi = HAND_MASS_LIMITS_KG
+    if not (lo <= m <= hi):  # also rejects nan
+        raise ValueError(f"hand_mass_kg {hand_mass_kg!r} outside {HAND_MASS_LIMITS_KG} kg")
+    return m
+
+
+def plant_mass_offsets(profile: str, robot_mass_kg: float | None = None,
+                       hand_mass_kg: float | None = None) -> dict[str, float]:
     """Fixed per-body mass change [kg] of the plant: the profile's motor swap, plus (only when ``robot_mass_kg`` is
-    given) the unmodelled mass on ``world``. Without ``robot_mass_kg`` this equals ``motor_mass_offsets(profile)``."""
+    given) the unmodelled mass on ``world``, plus (only when ``hand_mass_kg`` is given) that mass on each wrist body
+    (:data:`WRIST_BODIES`). The hand mass is extra: it is not taken out of ``robot_mass_kg``. Without either this
+    equals ``motor_mass_offsets(profile)``."""
     from dropbear_wbc.robots.hw_motor_specs import motor_mass_offsets
 
     out = dict(motor_mass_offsets(profile))
     if robot_mass_kg is not None:
         out[ROOT_BODY] = round(out.get(ROOT_BODY, 0.0) + unmodelled_mass_kg(profile, robot_mass_kg), 4)
+    hand = check_hand_mass_kg(hand_mass_kg)
+    if hand:
+        for body in WRIST_BODIES:
+            out[body] = round(out.get(body, 0.0) + hand, 4)
     return out
 
 

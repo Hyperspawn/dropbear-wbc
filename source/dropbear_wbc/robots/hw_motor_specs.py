@@ -6,7 +6,10 @@ the ankles and arms, and no hip roll motor yet. Two candidate builds for the six
 * ``hw_cem6``: CEM-60 at hip roll, hip pitch and knee;
 * ``hw_v4``: RMD-X8-120 (V4) at hip roll and hip pitch, RMD-X10-200 (V4.1) at the knee.
 
-Both carry their motors' masses (:func:`motor_mass_offsets`). Every other profile is an older version kept so the
+Build B won (docs/ACTUATORS.md). ``hw_final`` is the final build: ``hw_v4`` with the RMD-X6-60 (V4) at the four ankle
+(calf) motors, the X8-120 at hip yaw and shoulder roll, and the X10-200 at shoulder pitch and the elbows.
+
+All three carry their motors' masses (:func:`motor_mass_offsets`). Every other profile is an older version kept so the
 policies trained on it replay unchanged: ``hw_v2*`` (the CEM-60 knee at the 2026-10-14 rating, but the CAD's X10-S2
 at hip pitch and an X10 1:7 at hip roll, neither on the robot) and ``hw_v1*`` (a provisional CEM-60 guess).
 
@@ -111,6 +114,13 @@ MOTOR_MODELS: dict[str, MotorModel] = {
         # 0.003387 kg*m^2" read as rotor x ratio (V3 convention): rotor 1.69 kg*cm^2; unconfirmed.
         MotorModel("RMD-X10-P20-200-V4.1", 20, 170.0, 60.0, 80.0 * 2.0 * math.pi / 60.0, 661.0, 1.69e-4, 1.0, 0.05,
                    1.64, "datasheet"),
+        # FINAL-BUILD small motor (2026-11-29, hyperspawn-web data/actuators/datasheets/myactuator/x6-60details.json):
+        # RMD-X6-P20-60 (V4, -C = CAN): 19.612:1, 20 N*m rated at 153 rpm, 60 N*m peak, 176 rpm no-load, 0.82 kg,
+        # back-drive 1.6 N*m, Ø80 x 67.5 mm. Line through the rated point to no-load: saturation 20 / (1 - 153/176)
+        # = 153 N*m. "Moment of Inertia 0.66 kg*cm^2" read as the ROTOR inertia, as for the X8-120 (armature 0.0254
+        # kg*m^2, near the X8 Pro's 0.0275); unconfirmed.
+        MotorModel("RMD-X6-P20-60-V4", 19.612, 60.0, 20.0, 176.0 * 2.0 * math.pi / 60.0, 153.0, 0.66e-4, 1.6, 0.05,
+                   0.82, "datasheet"),
     )
 }
 
@@ -228,6 +238,24 @@ JOINT_MOTOR_MAPS["v4_arms_2026_10_20"] = {
     **JOINT_MOTOR_MAPS["v4_2026_10_16"],
     **{f"{p}_{j}": "RMD-X8-P20-120-V4" for p in ("LH", "RH") for j in ("yaw", "pitch")},
 }
+# THE FINAL BUILD (2026-11-29, docs/ACTUATORS.md section 1). Legs: Build B (X8-120 hip roll + hip pitch, X10-200
+# knee), X8-120 hip yaw (the X10 1:7 reached its 40 N*m peak in the library with hands), X6-60 (V4) at the four ankle
+# (calf) motors. Arms, sized for a hand + payload with tools/arm_load_test.py and checked for fit in the CAD with
+# dropbear_panels/tools/actuator_fit.py: X10-200 at shoulder pitch (the X8-120 is 26 mm longer than the X10 1:7 and runs
+# 24 mm into the neck stepper mount; the X10-200 13 mm), X8-120 at shoulder roll, X8 Pro at the upper-arm twist (an
+# X6-60 would hit the elbow motor), X8-120 at the elbow, X8 Pro wrist roll. CAD revision 2026-11-29 (dropbear_panels
+# tools/cad_redesign.py): the elbow was first an X10-200, but the Ø124 housing runs 9.5 mm into the twist motor and a
+# steel linkage bearing in the upper arm, which no bracket change fixes; the X8-120 fits with new printed brackets.
+# The 4.8x speed-up elbow linkage still multiplies the hand's load: a 1 kg hand holds at 0.82x the X8-120's rating in
+# the worst arm pose, so a lower-ratio linkage is the way to more margin there.
+JOINT_MOTOR_MAPS["final_2026_11_29"] = {
+    **JOINT_MOTOR_MAPS["v4_2026_10_16"],
+    **{f"PG_{s}_leg_roll": "RMD-X8-P20-120-V4" for s in ("left", "right")},  # hip yaw (X10 1:7 hit its peak)
+    **{f"{p}_Revolute{n}": "RMD-X6-P20-60-V4" for p in ("LL", "RL") for n in (67, 81)},
+    **{f"{p}_yaw": "RMD-X10-P20-200-V4.1" for p in ("LH", "RH")},  # shoulder pitch: 13 mm past the CAD, not 24
+    **{f"{p}_pitch": "RMD-X8-P20-120-V4" for p in ("LH", "RH")},  # shoulder roll: fits
+    **{f"{p}_elbow_joint": "RMD-X8-P20-120-V4" for p in ("LH", "RH")},  # X10-200 does not fit the upper arm
+}
 # the CAD/USD motor components (tools/probe_usd_motor_prims.py): X10-S2 on hip roll, hip pitch AND knee
 JOINT_MOTOR_MAPS["cad_usd"] = {
     **JOINT_MOTOR_MAPS["user_2026_09_25"],
@@ -286,6 +314,7 @@ HW_PROFILE_MAPS: dict[str, str] = {
     "hw_cem6": "cem6_2026_10_16",
     "hw_v4": "v4_2026_10_16",
     "hw_v4_arms": "v4_arms_2026_10_20",  # Build B + X8-120 shoulders (sim study)
+    "hw_final": "final_2026_11_29",  # THE FINAL BUILD (docs/ACTUATORS.md section 1)
     # the same two profiles with the power-consistent CEM-60 line (notes/213): replay hw_cem6 / hw_v2ie policies here
     "hw_cem6_p330": "cem6_p330_2026_10_20",
     "hw_v2ie_p330": "vendor_p330_2026_10_20",
@@ -309,6 +338,7 @@ HW_PROFILE_OPTIONS["hw_v2ie_r50"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_cem6"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_v4"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_v4_arms"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
+HW_PROFILE_OPTIONS["hw_final"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_cem6_p330"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_cem6"])
 HW_PROFILE_OPTIONS["hw_v2ie_p330"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v2ie"])
 """Extra ``make_hw_motor_groups`` options per profile (docs/ISSUES.md #11: 50 Hz targets stepped into a 200 Hz PD
@@ -332,9 +362,19 @@ ARM_MOTOR_BODY: dict[str, str] = {
     "LH_yaw": "world", "RH_yaw": "world",
     "LH_pitch": "LH_RMD_X8_Pro_MIR8_MIR1__1__1", "RH_pitch": "RH_RMD_X8_Pro_MIR8_MIR1__1__1",
 }
+SMALL_MOTOR_BODY: dict[str, str] = {
+    # body holding each X8 Pro the final build swaps (usd_joint_frames.json): both calf motors sit in the shank
+    # bracket (body0 of the calf joints); the elbow motor (body0 of the elbow) and the twist motor share the upper arm
+    **{f"{p}_Revolute{n}": f"{p}_double_bracket_10deg_MIR_MIR_MIR_1" for p in ("LL", "RL") for n in (67, 81)},
+    "LH_elbow_joint": "LH_RMD_X8_Pro_MIR8_MIR1__3__1", "RH_elbow_joint": "RH_RMD_X8_Pro_MIR8_MIR1__3__1",
+    # the upper-arm twist X8 Pro is its own body after the shoulder roll (as ARM_MOTOR_BODY puts the shoulder roll)
+    "LH_roll": "LH_RMD_X8_Pro_MIR8_MIR1__3__1", "RH_roll": "RH_RMD_X8_Pro_MIR8_MIR1__3__1",
+    # each hip yaw X10 1:7 (facing down in the pelvis) sits on the hip roll rotor (body0 of the hip yaw joint)
+    "PG_left_leg_roll": "PG_RMD_X10_S2_MIR4__2_Rotor_1", "PG_right_leg_roll": "PG_RMD_X10_S2_MIR4__1_Rotor_1",
+}
 BASE_ARM_MAP = "user_2026_09_25"
 """The arm motors the plant USD and the real robot have (X10 1:7 shoulder pitch, X8 Pro elsewhere)."""
-MASS_OFFSET_PROFILES: tuple[str, ...] = ("hw_cem6", "hw_v4", "hw_v4_arms", "hw_cem6_p330")
+MASS_OFFSET_PROFILES: tuple[str, ...] = ("hw_cem6", "hw_v4", "hw_v4_arms", "hw_cem6_p330", "hw_final")
 """Profiles whose plant mass carries the real motors (twin v3). hw_v2ie_p330 stays on the hw_v2ie plant mass."""
 
 RATED_POWER_W: dict[str, float] = {"EPS-CEM-60-V2": 330.0, "EPS-CEM-60-V2-50to1": 330.0, "EPS-CEM-60-V2-P330": 330.0}
@@ -371,7 +411,8 @@ def motor_mass_offsets(profile: str) -> dict[str, float]:
     for joint, body in MOTOR_STATOR_BODY.items():
         out[body] = out.get(body, 0.0) + MOTOR_MODELS[jm[joint]].mass_kg - cad
     base = JOINT_MOTOR_MAPS[BASE_ARM_MAP]
-    for joint, body in ARM_MOTOR_BODY.items():  # shoulder swaps (hw_v4_arms): new motor minus the USD's motor
+    # shoulder swaps (hw_v4_arms, hw_final) and calf / elbow swaps (hw_final): new motor minus the USD's motor
+    for joint, body in {**ARM_MOTOR_BODY, **SMALL_MOTOR_BODY}.items():
         out[body] = out.get(body, 0.0) + MOTOR_MODELS[jm[joint]].mass_kg - MOTOR_MODELS[base[joint]].mass_kg
     return {b: round(d, 4) for b, d in out.items() if abs(d) > 1e-9}
 

@@ -4,9 +4,16 @@
 live text-to-motion, trained and checked on a motor-accurate digital twin in Isaac Lab.**
 
 [![tests](https://github.com/Hyperspawn/dropbear-wbc/actions/workflows/tests.yml/badge.svg)](https://github.com/Hyperspawn/dropbear-wbc/actions/workflows/tests.yml)
-[![license: noncommercial](https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue.svg)](LICENSE)
+[![code: PolyForm Noncommercial](https://img.shields.io/badge/code-PolyForm%20Noncommercial%201.0-1f6feb)](LICENSE)
+[![assets: CC BY-NC-SA 4.0](https://img.shields.io/badge/assets-CC%20BY--NC--SA%204.0-8250df)](LICENSE-ASSETS)
 [![assets on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97-assets%20%26%20policies-yellow)](https://huggingface.co/Hyperspawn/dropbear-wbc)
 [![demo](https://img.shields.io/badge/demo-open%20in%20browser-orange)](https://hyperspawn.github.io/dropbear-wbc/)
+
+[Dropbear](https://github.com/Hyperspawn/Dropbear) › Learning and control › **dropbear-wbc** · hardware:
+[dropbear_hardware](https://github.com/Hyperspawn/dropbear_hardware) · motors:
+[dropbear_actuators](https://github.com/Hyperspawn/dropbear_actuators) · CAD pipeline:
+[dropbear_cad](https://github.com/Hyperspawn/dropbear_cad) · other simulators:
+[dropbear_sim](https://github.com/Hyperspawn/dropbear_sim)
 
 **▶ [Watch it in your browser, no install](https://hyperspawn.github.io/dropbear-wbc/)**: recorded physics rollouts in
 3D with live per-motor load: the live text-to-motion session, a deployable walk, and a motion the hardware gate rejects.
@@ -44,6 +51,8 @@ Everything here is **simulation**. Nothing has run on the physical robot yet ([w
 
 | | |
 |---|---|
+| **Final hardware: Dropbear v2 (Nov 2026)** | Profile `hw_final`: X8-120 at hip roll, hip yaw, hip pitch, shoulder roll and elbow; X10-200 at knee and shoulder pitch; X6-60 at the four ankles; X8 Pro kept at twist and wrist. Chosen joint by joint from what 138 clips, the walker, pushes and arm holds with a 1 kg hand asked of each motor; fitted into the CAD with re-made brackets ([dropbear_cad](https://github.com/Hyperspawn/dropbear_cad)). Serial models for MuJoCo / URDF: `data/robot/dropbear_serial_hw_final.*`. [ACTUATORS](docs/ACTUATORS.md) |
+| **October policies on Hugging Face** | The default walker (`vel_push_v4`), the motion-library tracker (`lib_v4_safe`) and its heat-aware twin (`lib_v4_cool`), and the walker that balances with its arms (`vel_arms_x8_v4`). Trained on Build B motors without hands; the v2 retrain with hands is next. [model card](docs/HF_MODEL_CARD.md) |
 | **Live text to motion, in real time** | Type a motion in a web page; 8.5–10.6 s later the motor twin performs it. The physics runs at 1.0× real time between prompts on a laptop (Isaac CPU pipeline, 18.9 ms per 20 ms step). [TEXT_TO_MOTION](docs/TEXT_TO_MOTION.md) |
 | **Datasheet motor twin** | `DatasheetMotor`: per-motor torque-speed envelopes, friction, latency, a 20 ms target ramp. Profiles `hw_v1` / `hw_v1i` / `hw_v1ie`. [ACTUATORS](docs/ACTUATORS.md) |
 | **Hardware gate** | `tools/telemetry_issue_scan.py`: 17 checks (thermal, clipping, over-speed, hard-stop loading, skid, slip, scuff, 200 Hz torque jumps, falls…) on every rollout. [ISSUES #22](docs/ISSUES.md) |
@@ -147,8 +156,11 @@ Highlights: [INSTALL](docs/INSTALL.md) · [QUICKSTART](docs/QUICKSTART.md) · [R
 
 ## License
 
-**Noncommercial use only**: [PolyForm Noncommercial License 1.0.0](LICENSE) for the code, data, robot model and trained
-policies of this project. **For commercial use, contact Hyperspawn**: [hyperspawn.co](https://hyperspawn.co), priyanshu@hyperspawn.co.
+**Noncommercial use only.** Code: [PolyForm Noncommercial License 1.0.0](LICENSE). Data, robot model, trained policies,
+documentation and media: [CC BY-NC-SA 4.0](LICENSE-ASSETS) (share and remix noncommercially, with credit, under the same
+terms). **For commercial use, contact Hyperspawn**: [hyperspawn.co](https://hyperspawn.co), priyanshu@hyperspawn.co.
+"Dropbear" and "Hyperspawn" are trademarks ([TRADEMARKS](TRADEMARKS.md)). Files already published under these terms
+before this change keep the terms they were published under.
 
 Third-party code, models and data keep their own licenses ([THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)). Some
 published policies were trained on LAFAN1 and NVIDIA BONES-SEED sample clips, whose own terms also restrict them to

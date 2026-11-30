@@ -35,6 +35,8 @@ class DropbearFlatEnvCfg(TrackingEnvCfg):
 
     robot_mass_kg: float | None = None
     """Measured total robot mass [kg] the plant is re-centred on (:meth:`set_robot_mass`); ``None`` = CAD + motor swap."""
+    hand_mass_kg: float | None = None
+    """Extra mass [kg] on each wrist body, for a hand and its payload (:meth:`set_hand_mass`); ``None`` = no hand."""
     actuator_profile: str = "legacy"
     """``legacy`` (the implicit groups of the state-observing tracking tasks), ``legacy_hwarm`` (legacy gains + the
     datasheet armature, an A/B control) or a real-actuator twin profile of ``robots.hw_motor_specs.HW_PROFILE_MAPS``
@@ -276,7 +278,7 @@ class DropbearFlatEnvCfg(TrackingEnvCfg):
         from dropbear_wbc.robots.mass_dr import plant_mass_offsets
         from dropbear_wbc.tasks.mass_events import apply_body_mass_offsets
 
-        offsets = plant_mass_offsets(profile, self.robot_mass_kg)
+        offsets = plant_mass_offsets(profile, self.robot_mass_kg, self.hand_mass_kg)
         self.events.motor_mass = (EventTerm(func=apply_body_mass_offsets, mode="startup",
                                             params={"asset_cfg": SceneEntityCfg("robot"), "offsets": offsets})
                                   if offsets else None)
@@ -292,6 +294,14 @@ class DropbearFlatEnvCfg(TrackingEnvCfg):
         if getattr(self.events, "add_base_mass", None) is not None:
             self.events.add_base_mass.params["mass_distribution_params"] = root_mass_add_range("tracking",
                                                                                                 self.robot_mass_kg)
+        self._set_motor_mass_offsets(self.actuator_profile)
+
+    def set_hand_mass(self, hand_mass_kg: float | None) -> None:
+        """Extra mass [kg] on each wrist body (``--hand_mass_kg``: a hand plus its payload), kept in play like the motor
+        masses. ``None`` = no hand. Order-independent with :meth:`set_actuator_profile` and :meth:`set_robot_mass`."""
+        from dropbear_wbc.robots.mass_dr import check_hand_mass_kg
+
+        self.hand_mass_kg = check_hand_mass_kg(hand_mass_kg)
         self._set_motor_mass_offsets(self.actuator_profile)
 
 

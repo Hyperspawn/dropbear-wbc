@@ -11,363 +11,6 @@
    "sha256": "45586414b065cd982d487cbd868fe982108b3b8ccec64d3dfcf629652ed8db0f"
   },
   {
-   "group": "policies",
-   "hf": "policies/lib_v7gen_v1ie_smooth/model_13600.pt",
-   "dst": "assets/policies/lib_v7gen_v1ie_smooth/model_13600.pt",
-   "bytes": 6311175,
-   "sha256": "6c2c379fe02717dc6b2272b4198b500c6c76d573c8981eaeca248d326fbf6403"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v7gen_v1ie_smooth/run_info.json",
-   "dst": "assets/policies/lib_v7gen_v1ie_smooth/run_info.json",
-   "bytes": 106993,
-   "sha256": "b42880f8fd94ca6c27a3fcc877f70f8594e872f06530a74db6b4a8b5b05dd680"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v7gen_v1ie_smooth/chunks.json",
-   "dst": "assets/policies/lib_v7gen_v1ie_smooth/chunks.json",
-   "bytes": 4763,
-   "sha256": "3a458b5f5c5be509d6885922f737a2b40723c8a6e63fed2dc54900e47d18748b"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v7gen_v1ie_smooth/params/env.yaml",
-   "dst": "assets/policies/lib_v7gen_v1ie_smooth/params/env.yaml",
-   "bytes": 55927,
-   "sha256": "61f3fb9d7d7f9e6503b5f0a2b25ea47494584064225e01395f5232e0393f1006"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v7gen_v1ie_smooth/params/agent.yaml",
-   "dst": "assets/policies/lib_v7gen_v1ie_smooth/params/agent.yaml",
-   "bytes": 886,
-   "sha256": "9f82374b38bba6657c2868343b412c9036dbd4576153bd7c6529539a71afbc99"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_v1i_fix2/model_13700.pt",
-   "dst": "assets/policies/lib_v6ts_v1i_fix2/model_13700.pt",
-   "bytes": 6303559,
-   "sha256": "ae4d9a833d4c1ac987649c784c34e6eb44dc2fa80f41230a841715d7f831a06d"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_v1i_fix2/run_info.json",
-   "dst": "assets/policies/lib_v6ts_v1i_fix2/run_info.json",
-   "bytes": 66220,
-   "sha256": "56e2951b16f29ddee5c305137ca73c86d1a5b7f25f97117898be1d34776b0c79"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_v1i_fix2/chunks.json",
-   "dst": "assets/policies/lib_v6ts_v1i_fix2/chunks.json",
-   "bytes": 7433,
-   "sha256": "6081c23c4babdc057440e29ed7aa6cc7ae5adbe6966338c5822f0a278dd83083"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_v1i_fix2/params/env.yaml",
-   "dst": "assets/policies/lib_v6ts_v1i_fix2/params/env.yaml",
-   "bytes": 55923,
-   "sha256": "f4ada1dfd78fe851c5062390c776009f2dcf01cde14ea9b66e6e8b90652c0006"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_v1i_fix2/params/agent.yaml",
-   "dst": "assets/policies/lib_v6ts_v1i_fix2/params/agent.yaml",
-   "bytes": 882,
-   "sha256": "af2d37a2711c0c010840db72dad17b6cd1ec9ac491a89f4e0b946955c5ea04df"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_nostate_v1i_fix/model_10492.pt",
-   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/model_10492.pt",
-   "bytes": 6303559,
-   "sha256": "4de9bc8e4aa0dbfa5184df93d755f80d18eb1191855ebb60a7b13eaf71b16005"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_nostate_v1i_fix/run_info.json",
-   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/run_info.json",
-   "bytes": 66183,
-   "sha256": "21b9983e5d679cfc76cce2baa33ad77ecb886b0619f40a680ef003e588bc13cf"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_nostate_v1i_fix/chunks.json",
-   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/chunks.json",
-   "bytes": 3871,
-   "sha256": "b98b99437eb425f02228b9ff4dea8624eb0ba794a601026d82fe30ac2a06e9ba"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_nostate_v1i_fix/params/env.yaml",
-   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/params/env.yaml",
-   "bytes": 55923,
-   "sha256": "0960370ae77f799b9fc8b5abe862806bdfea0d99573277d2327f2e1d5399a0d4"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lib_v6ts_nostate_v1i_fix/params/agent.yaml",
-   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/params/agent.yaml",
-   "bytes": 889,
-   "sha256": "3df060803d5194fe05d8d024147b2858e36e1e074fc43322fa38bdd0292e88a7"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/kimodo_ts119_allfix_smooth/model_5800.pt",
-   "dst": "assets/policies/kimodo_ts119_allfix_smooth/model_5800.pt",
-   "bytes": 6290549,
-   "sha256": "c750d376e06f3c841baed66902e21aae89da452d427e12d26c67895b95f319e9"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/kimodo_ts119_allfix_smooth/run_info.json",
-   "dst": "assets/policies/kimodo_ts119_allfix_smooth/run_info.json",
-   "bytes": 2962,
-   "sha256": "934544b64262196a2c5596f13b7c44818b35a46d0f6384514157d2397ba8ade6"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/kimodo_ts119_allfix_smooth/chunks.json",
-   "dst": "assets/policies/kimodo_ts119_allfix_smooth/chunks.json",
-   "bytes": 3390,
-   "sha256": "6b41da7c9b0f2289f788656162ab12a3e5b2e8a86c5ec8d74ccc21417751b96b"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/kimodo_ts119_allfix_smooth/params/env.yaml",
-   "dst": "assets/policies/kimodo_ts119_allfix_smooth/params/env.yaml",
-   "bytes": 55678,
-   "sha256": "6025c491d8f533af652fb290a8a38c9309a0d49c0fe07120463c2bb591d5c8e3"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/kimodo_ts119_allfix_smooth/params/agent.yaml",
-   "dst": "assets/policies/kimodo_ts119_allfix_smooth/params/agent.yaml",
-   "bytes": 883,
-   "sha256": "2daad02bd03c6e9d3d839ec1289b4afc0cbdbb24e10f57a2de1af8cd9349001b"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_nostate_smooth_elbow/model_8000.pt",
-   "dst": "assets/policies/lafan_nostate_smooth_elbow/model_8000.pt",
-   "bytes": 6290613,
-   "sha256": "7c9399a2909705801ee1435cf6316d6f6437eef9a8831f812a7f1991cfd39350"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_nostate_smooth_elbow/run_info.json",
-   "dst": "assets/policies/lafan_nostate_smooth_elbow/run_info.json",
-   "bytes": 2960,
-   "sha256": "525dd3b9baeef00236f9e60879f4e8e2a32d9473ed7cd3716a581c33a18f95f9"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_nostate_smooth_elbow/chunks.json",
-   "dst": "assets/policies/lafan_nostate_smooth_elbow/chunks.json",
-   "bytes": 11335,
-   "sha256": "e7a85eb816672705b8619892ebae9f45e45fe6cbd6c9b6b9fe152e908a953f37"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_nostate_smooth_elbow/params/env.yaml",
-   "dst": "assets/policies/lafan_nostate_smooth_elbow/params/env.yaml",
-   "bytes": 55673,
-   "sha256": "fa22ba947dec792e12524a868f82827f92e901252062cb57b69c24d2fb67ca83"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_nostate_smooth_elbow/params/agent.yaml",
-   "dst": "assets/policies/lafan_nostate_smooth_elbow/params/agent.yaml",
-   "bytes": 883,
-   "sha256": "37a088cf4a229536654bb242810432bc4d2261d0993e2e2b5a0604889494e7e9"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/model_3100.pt",
-   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/model_3100.pt",
-   "bytes": 6290613,
-   "sha256": "442f2ee3cc8861611910d7291c61f0d7adc030313b28d4aaa91bfcaab2bfda41"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/run_info.json",
-   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/run_info.json",
-   "bytes": 2925,
-   "sha256": "3e40af0e9efd88853affe2be4045c3853ce63c8fe370e58fcd165e7d6c56fa68"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/chunks.json",
-   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/chunks.json",
-   "bytes": 4003,
-   "sha256": "d3327e92a3f5c153e87075931d7f4d1eda5bf08b638f2f80c3037fee66e0f3c1"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/params/env.yaml",
-   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/params/env.yaml",
-   "bytes": 55670,
-   "sha256": "66e1a0e493fb9cdca8627d44a1187c195abb190d17dfca0109ac33865ce6dae1"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/params/agent.yaml",
-   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/params/agent.yaml",
-   "bytes": 892,
-   "sha256": "420cf5c1003e07ffb6158999b95be58dbfbe2b948718547fbfa6f7289516cb04"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_rough_v1i_b/model_5500.pt",
-   "dst": "assets/policies/vel_rough_v1i_b/model_5500.pt",
-   "bytes": 4972981,
-   "sha256": "5353404f539bf1969fdc32deddf2f5c9cd2ae3757a8a07701a4341c0f1b95946"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_rough_v1i_b/run_info_resume_2026-09-26_12-31-10.json",
-   "dst": "assets/policies/vel_rough_v1i_b/run_info_resume_2026-09-26_12-31-10.json",
-   "bytes": 7467,
-   "sha256": "f2df013f8a76778427a4fd521ff8970f243aa02893cfe08f25fa005f2cb599c5"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_rough_v1i_b/chunks.json",
-   "dst": "assets/policies/vel_rough_v1i_b/chunks.json",
-   "bytes": 6864,
-   "sha256": "3c2e4a462d6debc0ac71d63d2da3ec5a5ca99f35e3c631e5e28dd38792bfa374"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_rough_v1i_b/warm_start.json",
-   "dst": "assets/policies/vel_rough_v1i_b/warm_start.json",
-   "bytes": 122,
-   "sha256": "5d7e62d1df0fa7152d6fa592ccda3d4b60a176a79cfc45b8edc4a1d828002f85"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_hw_v1_gait3b_ft/model_1300.pt",
-   "dst": "assets/policies/vel_hw_v1_gait3b_ft/model_1300.pt",
-   "bytes": 4972981,
-   "sha256": "b52e048aac189f15276bd4744be84b6747fa8997526582304ae117387fc4a5d5"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_hw_v1_gait3b_ft/run_info_resume_2026-09-25_10-20-12.json",
-   "dst": "assets/policies/vel_hw_v1_gait3b_ft/run_info_resume_2026-09-25_10-20-12.json",
-   "bytes": 7121,
-   "sha256": "cc6d748dc6d179470328fe7be9efb206a868f08bc6cc265f442dd628b6831711"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_hw_v1_gait3b_ft/chunks.json",
-   "dst": "assets/policies/vel_hw_v1_gait3b_ft/chunks.json",
-   "bytes": 1298,
-   "sha256": "ed787b3aed16f2dc5b8ffbc4132b380ed58de9ec3417c3051a20dde08640d93c"
-  },
-  {
-   "group": "policies",
-   "hf": "policies/vel_hw_v1_gait3b_ft/warm_start.json",
-   "dst": "assets/policies/vel_hw_v1_gait3b_ft/warm_start.json",
-   "bytes": 130,
-   "sha256": "ed49c0ffb9bd7da6dc852b0a02716043d9a63ce2ff51d032683b668e433f8063"
-  },
-  {
-   "group": "media",
-   "hf": "media/live_final_dashboard.mp4",
-   "dst": "assets/media/live_final_dashboard.mp4",
-   "bytes": 20243991,
-   "sha256": "3ae3a10fa8110db97b655560068a03e573043275bd7646fb878f59722100fcd3"
-  },
-  {
-   "group": "media",
-   "hf": "media/live_kimodo1_dashboard.mp4",
-   "dst": "assets/media/live_kimodo1_dashboard.mp4",
-   "bytes": 6991179,
-   "sha256": "4557cd6496d27bffd4f759a8261d7125290c38a7887621b867e8e0a4bbbf7524"
-  },
-  {
-   "group": "media",
-   "hf": "media/live_text_demo3_dashboard.mp4",
-   "dst": "assets/media/live_text_demo3_dashboard.mp4",
-   "bytes": 18792943,
-   "sha256": "e98d16099dd66df76b58c76783647594a32fe19b10c0ce489d47a62e14272323"
-  },
-  {
-   "group": "media",
-   "hf": "media/kimodo_gen_wave_cem60_dashboard.mp4",
-   "dst": "assets/media/kimodo_gen_wave_cem60_dashboard.mp4",
-   "bytes": 2709424,
-   "sha256": "01fd8fc8f86034e00183bd05a91ca120777833795f825774f01bb2dc9a058da7"
-  },
-  {
-   "group": "media",
-   "hf": "media/kimodo_walk_froude_allfix_smooth_5800_dashboard.mp4",
-   "dst": "assets/media/kimodo_walk_froude_allfix_smooth_5800_dashboard.mp4",
-   "bytes": 15335231,
-   "sha256": "6a6f2a7177e7383ccf473fc67eefeb4e36060741a947ba610d6f5ce7be50c273"
-  },
-  {
-   "group": "media",
-   "hf": "media/kimodo_walk_hwpass_3184_dashboard.mp4",
-   "dst": "assets/media/kimodo_walk_hwpass_3184_dashboard.mp4",
-   "bytes": 16138155,
-   "sha256": "292aa8e798f6ed0505a28f2fa43fcd508c00cdcb8f917bded4571cf8f2f36280"
-  },
-  {
-   "group": "media",
-   "hf": "media/lafan_walk_smooth_elbow_8000_dashboard.mp4",
-   "dst": "assets/media/lafan_walk_smooth_elbow_8000_dashboard.mp4",
-   "bytes": 13581550,
-   "sha256": "3dd802ca83bdda52fcd665a0f57248b959985171183d680d073d1f35d3e4292b"
-  },
-  {
-   "group": "media",
-   "hf": "media/lafan_walk_deployable_kstop_feet_3100_dashboard.mp4",
-   "dst": "assets/media/lafan_walk_deployable_kstop_feet_3100_dashboard.mp4",
-   "bytes": 13941322,
-   "sha256": "8d6f527a5ec7b11004d8299959d2bc96156743c102d7eef32a2a158f691fac85"
-  },
-  {
-   "group": "media",
-   "hf": "media/lafan_walk_4way_compare.mp4",
-   "dst": "assets/media/lafan_walk_4way_compare.mp4",
-   "bytes": 8769862,
-   "sha256": "e480716534d4ecaff13b6ae995700a8287953582567819cdc9d55269bd8123eb"
-  },
-  {
-   "group": "media",
-   "hf": "media/rough_terrain_b_5500_dashboard.mp4",
-   "dst": "assets/media/rough_terrain_b_5500_dashboard.mp4",
-   "bytes": 7049361,
-   "sha256": "d60c2bfd5016d011b520188fc7a00c4b8de98c497544d587a263acd9b78f95c5"
-  },
-  {
-   "group": "media",
-   "hf": "media/gait3b_ft_1200_dashboard.mp4",
-   "dst": "assets/media/gait3b_ft_1200_dashboard.mp4",
-   "bytes": 8846827,
-   "sha256": "4f3c604987dd531fa8439b7e06907ccd159f7de9db0fde715caec2938a8e4f1f"
-  },
-  {
-   "group": "media",
-   "hf": "media/asap_walk_hw_reg_4700_dashboard.mp4",
-   "dst": "assets/media/asap_walk_hw_reg_4700_dashboard.mp4",
-   "bytes": 6337099,
-   "sha256": "d8a54486bc4de7d02ecde241b68e6e9ac812a292ddaf61fea460f2134a34fa42"
-  },
-  {
-   "group": "media",
-   "hf": "media/take102_reference_vs_cloud_policy.mp4",
-   "dst": "assets/media/take102_reference_vs_cloud_policy.mp4",
-   "bytes": 6995608,
-   "sha256": "fed13d94a5b098518c1eaf36a25fcc4e267da42f7bcb38aa9e0e1d7e35cf98f4"
-  },
-  {
    "group": "motions",
    "hf": "motions/motions_v6ts/kimodo_gen/arm_circles_ts1.19_v6.npz",
    "dst": "data/motions_v6ts/kimodo_gen/arm_circles_ts1.19_v6.npz",
@@ -5119,6 +4762,503 @@
    "dst": "data/groot/dropbear_tabletop_push_v1/videos/chunk-000/observation.images.right_wrist_view/episode_000033.mp4",
    "bytes": 162310,
    "sha256": "7931d628837f57f0fc7de9b2caea482998a7daa3ce0714a8ee39e951ac4b4bd0"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v7gen_v1ie_smooth/model_13600.pt",
+   "dst": "assets/policies/lib_v7gen_v1ie_smooth/model_13600.pt",
+   "bytes": 6311175,
+   "sha256": "6c2c379fe02717dc6b2272b4198b500c6c76d573c8981eaeca248d326fbf6403"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v7gen_v1ie_smooth/run_info.json",
+   "dst": "assets/policies/lib_v7gen_v1ie_smooth/run_info.json",
+   "bytes": 106993,
+   "sha256": "b42880f8fd94ca6c27a3fcc877f70f8594e872f06530a74db6b4a8b5b05dd680"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v7gen_v1ie_smooth/chunks.json",
+   "dst": "assets/policies/lib_v7gen_v1ie_smooth/chunks.json",
+   "bytes": 4763,
+   "sha256": "3a458b5f5c5be509d6885922f737a2b40723c8a6e63fed2dc54900e47d18748b"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v7gen_v1ie_smooth/params/env.yaml",
+   "dst": "assets/policies/lib_v7gen_v1ie_smooth/params/env.yaml",
+   "bytes": 55927,
+   "sha256": "61f3fb9d7d7f9e6503b5f0a2b25ea47494584064225e01395f5232e0393f1006"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v7gen_v1ie_smooth/params/agent.yaml",
+   "dst": "assets/policies/lib_v7gen_v1ie_smooth/params/agent.yaml",
+   "bytes": 886,
+   "sha256": "9f82374b38bba6657c2868343b412c9036dbd4576153bd7c6529539a71afbc99"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_v1i_fix2/model_13700.pt",
+   "dst": "assets/policies/lib_v6ts_v1i_fix2/model_13700.pt",
+   "bytes": 6303559,
+   "sha256": "ae4d9a833d4c1ac987649c784c34e6eb44dc2fa80f41230a841715d7f831a06d"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_v1i_fix2/run_info.json",
+   "dst": "assets/policies/lib_v6ts_v1i_fix2/run_info.json",
+   "bytes": 66220,
+   "sha256": "56e2951b16f29ddee5c305137ca73c86d1a5b7f25f97117898be1d34776b0c79"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_v1i_fix2/chunks.json",
+   "dst": "assets/policies/lib_v6ts_v1i_fix2/chunks.json",
+   "bytes": 7433,
+   "sha256": "6081c23c4babdc057440e29ed7aa6cc7ae5adbe6966338c5822f0a278dd83083"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_v1i_fix2/params/env.yaml",
+   "dst": "assets/policies/lib_v6ts_v1i_fix2/params/env.yaml",
+   "bytes": 55923,
+   "sha256": "f4ada1dfd78fe851c5062390c776009f2dcf01cde14ea9b66e6e8b90652c0006"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_v1i_fix2/params/agent.yaml",
+   "dst": "assets/policies/lib_v6ts_v1i_fix2/params/agent.yaml",
+   "bytes": 882,
+   "sha256": "af2d37a2711c0c010840db72dad17b6cd1ec9ac491a89f4e0b946955c5ea04df"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_nostate_v1i_fix/model_10492.pt",
+   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/model_10492.pt",
+   "bytes": 6303559,
+   "sha256": "4de9bc8e4aa0dbfa5184df93d755f80d18eb1191855ebb60a7b13eaf71b16005"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_nostate_v1i_fix/run_info.json",
+   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/run_info.json",
+   "bytes": 66183,
+   "sha256": "21b9983e5d679cfc76cce2baa33ad77ecb886b0619f40a680ef003e588bc13cf"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_nostate_v1i_fix/chunks.json",
+   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/chunks.json",
+   "bytes": 3871,
+   "sha256": "b98b99437eb425f02228b9ff4dea8624eb0ba794a601026d82fe30ac2a06e9ba"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_nostate_v1i_fix/params/env.yaml",
+   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/params/env.yaml",
+   "bytes": 55923,
+   "sha256": "0960370ae77f799b9fc8b5abe862806bdfea0d99573277d2327f2e1d5399a0d4"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v6ts_nostate_v1i_fix/params/agent.yaml",
+   "dst": "assets/policies/lib_v6ts_nostate_v1i_fix/params/agent.yaml",
+   "bytes": 889,
+   "sha256": "3df060803d5194fe05d8d024147b2858e36e1e074fc43322fa38bdd0292e88a7"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/kimodo_ts119_allfix_smooth/model_5800.pt",
+   "dst": "assets/policies/kimodo_ts119_allfix_smooth/model_5800.pt",
+   "bytes": 6290549,
+   "sha256": "c750d376e06f3c841baed66902e21aae89da452d427e12d26c67895b95f319e9"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/kimodo_ts119_allfix_smooth/run_info.json",
+   "dst": "assets/policies/kimodo_ts119_allfix_smooth/run_info.json",
+   "bytes": 2962,
+   "sha256": "934544b64262196a2c5596f13b7c44818b35a46d0f6384514157d2397ba8ade6"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/kimodo_ts119_allfix_smooth/chunks.json",
+   "dst": "assets/policies/kimodo_ts119_allfix_smooth/chunks.json",
+   "bytes": 3390,
+   "sha256": "6b41da7c9b0f2289f788656162ab12a3e5b2e8a86c5ec8d74ccc21417751b96b"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/kimodo_ts119_allfix_smooth/params/env.yaml",
+   "dst": "assets/policies/kimodo_ts119_allfix_smooth/params/env.yaml",
+   "bytes": 55678,
+   "sha256": "6025c491d8f533af652fb290a8a38c9309a0d49c0fe07120463c2bb591d5c8e3"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/kimodo_ts119_allfix_smooth/params/agent.yaml",
+   "dst": "assets/policies/kimodo_ts119_allfix_smooth/params/agent.yaml",
+   "bytes": 883,
+   "sha256": "2daad02bd03c6e9d3d839ec1289b4afc0cbdbb24e10f57a2de1af8cd9349001b"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_nostate_smooth_elbow/model_8000.pt",
+   "dst": "assets/policies/lafan_nostate_smooth_elbow/model_8000.pt",
+   "bytes": 6290613,
+   "sha256": "7c9399a2909705801ee1435cf6316d6f6437eef9a8831f812a7f1991cfd39350"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_nostate_smooth_elbow/run_info.json",
+   "dst": "assets/policies/lafan_nostate_smooth_elbow/run_info.json",
+   "bytes": 2960,
+   "sha256": "525dd3b9baeef00236f9e60879f4e8e2a32d9473ed7cd3716a581c33a18f95f9"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_nostate_smooth_elbow/chunks.json",
+   "dst": "assets/policies/lafan_nostate_smooth_elbow/chunks.json",
+   "bytes": 11335,
+   "sha256": "e7a85eb816672705b8619892ebae9f45e45fe6cbd6c9b6b9fe152e908a953f37"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_nostate_smooth_elbow/params/env.yaml",
+   "dst": "assets/policies/lafan_nostate_smooth_elbow/params/env.yaml",
+   "bytes": 55673,
+   "sha256": "fa22ba947dec792e12524a868f82827f92e901252062cb57b69c24d2fb67ca83"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_nostate_smooth_elbow/params/agent.yaml",
+   "dst": "assets/policies/lafan_nostate_smooth_elbow/params/agent.yaml",
+   "bytes": 883,
+   "sha256": "37a088cf4a229536654bb242810432bc4d2261d0993e2e2b5a0604889494e7e9"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/model_3100.pt",
+   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/model_3100.pt",
+   "bytes": 6290613,
+   "sha256": "442f2ee3cc8861611910d7291c61f0d7adc030313b28d4aaa91bfcaab2bfda41"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/run_info.json",
+   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/run_info.json",
+   "bytes": 2925,
+   "sha256": "3e40af0e9efd88853affe2be4045c3853ce63c8fe370e58fcd165e7d6c56fa68"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/chunks.json",
+   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/chunks.json",
+   "bytes": 4003,
+   "sha256": "d3327e92a3f5c153e87075931d7f4d1eda5bf08b638f2f80c3037fee66e0f3c1"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/params/env.yaml",
+   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/params/env.yaml",
+   "bytes": 55670,
+   "sha256": "66e1a0e493fb9cdca8627d44a1187c195abb190d17dfca0109ac33865ce6dae1"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lafan_cyclic_nostate_v1i_kstop_feet/params/agent.yaml",
+   "dst": "assets/policies/lafan_cyclic_nostate_v1i_kstop_feet/params/agent.yaml",
+   "bytes": 892,
+   "sha256": "420cf5c1003e07ffb6158999b95be58dbfbe2b948718547fbfa6f7289516cb04"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_rough_v1i_b/model_5500.pt",
+   "dst": "assets/policies/vel_rough_v1i_b/model_5500.pt",
+   "bytes": 4972981,
+   "sha256": "5353404f539bf1969fdc32deddf2f5c9cd2ae3757a8a07701a4341c0f1b95946"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_rough_v1i_b/run_info_resume_2026-09-26_12-31-10.json",
+   "dst": "assets/policies/vel_rough_v1i_b/run_info_resume_2026-09-26_12-31-10.json",
+   "bytes": 7467,
+   "sha256": "f2df013f8a76778427a4fd521ff8970f243aa02893cfe08f25fa005f2cb599c5"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_rough_v1i_b/chunks.json",
+   "dst": "assets/policies/vel_rough_v1i_b/chunks.json",
+   "bytes": 6864,
+   "sha256": "3c2e4a462d6debc0ac71d63d2da3ec5a5ca99f35e3c631e5e28dd38792bfa374"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_rough_v1i_b/warm_start.json",
+   "dst": "assets/policies/vel_rough_v1i_b/warm_start.json",
+   "bytes": 122,
+   "sha256": "5d7e62d1df0fa7152d6fa592ccda3d4b60a176a79cfc45b8edc4a1d828002f85"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_hw_v1_gait3b_ft/model_1300.pt",
+   "dst": "assets/policies/vel_hw_v1_gait3b_ft/model_1300.pt",
+   "bytes": 4972981,
+   "sha256": "b52e048aac189f15276bd4744be84b6747fa8997526582304ae117387fc4a5d5"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_hw_v1_gait3b_ft/run_info_resume_2026-09-25_10-20-12.json",
+   "dst": "assets/policies/vel_hw_v1_gait3b_ft/run_info_resume_2026-09-25_10-20-12.json",
+   "bytes": 7121,
+   "sha256": "cc6d748dc6d179470328fe7be9efb206a868f08bc6cc265f442dd628b6831711"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_hw_v1_gait3b_ft/chunks.json",
+   "dst": "assets/policies/vel_hw_v1_gait3b_ft/chunks.json",
+   "bytes": 1298,
+   "sha256": "ed787b3aed16f2dc5b8ffbc4132b380ed58de9ec3417c3051a20dde08640d93c"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_hw_v1_gait3b_ft/warm_start.json",
+   "dst": "assets/policies/vel_hw_v1_gait3b_ft/warm_start.json",
+   "bytes": 130,
+   "sha256": "ed49c0ffb9bd7da6dc852b0a02716043d9a63ce2ff51d032683b668e433f8063"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_push_v4/model_16050.pt",
+   "dst": "assets/policies/vel_push_v4/model_16050.pt",
+   "bytes": 4973063,
+   "sha256": "55a863fbfb21ec8a9a500ab8d5754a27e7335b8e9bd24135fab3951eee3a6fd2"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_push_v4/run_info.json",
+   "dst": "assets/policies/vel_push_v4/run_info.json",
+   "bytes": 7367,
+   "sha256": "5174a8df6049e1a0d97da3be9470e0014ccba500b3240475355800a5d33df764"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_push_v4/chunks.json",
+   "dst": "assets/policies/vel_push_v4/chunks.json",
+   "bytes": 20911,
+   "sha256": "1147f4ce5b6eac591ccbfe36513619919a140567544b44e1fba8d6306f89316b"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_push_v4/params/env.yaml",
+   "dst": "assets/policies/vel_push_v4/params/env.yaml",
+   "bytes": 73002,
+   "sha256": "6b89143dcaa4cd43396317e4f9bf6585708b7d6baca04f4d234c54e2ad838186"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_push_v4/params/agent.yaml",
+   "dst": "assets/policies/vel_push_v4/params/agent.yaml",
+   "bytes": 874,
+   "sha256": "cdc25c6b13f024838cdc1c51569fe017ba68a9cec1900b53be117048a9ffc041"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_safe/model_27200.pt",
+   "dst": "assets/policies/lib_v4_safe/model_27200.pt",
+   "bytes": 6311175,
+   "sha256": "09edacabfe08c8e6e6bfc8c82084dde6e164b36497016aacd219b5525466fd32"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_safe/run_info.json",
+   "dst": "assets/policies/lib_v4_safe/run_info.json",
+   "bytes": 107351,
+   "sha256": "fadd8415e5ded1461ff3a5bdd06ffc899a9d54ee471a228bf2ca1feb2a6d1c6e"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_safe/chunks.json",
+   "dst": "assets/policies/lib_v4_safe/chunks.json",
+   "bytes": 7675,
+   "sha256": "64f096eabae5af7f521ef18e04050fa3090b7c642fb1b42c299cacc005e14fcd"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_safe/params/env.yaml",
+   "dst": "assets/policies/lib_v4_safe/params/env.yaml",
+   "bytes": 65543,
+   "sha256": "82f9c1f90738547dcb00224b33801fa367adc6e119f09c4eb2cb70f5635e8f3b"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_safe/params/agent.yaml",
+   "dst": "assets/policies/lib_v4_safe/params/agent.yaml",
+   "bytes": 877,
+   "sha256": "59c83fd344cbd7b88cde409432a8e64efd156de023412cd7a74bf59b8f678054"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_cool/model_27000.pt",
+   "dst": "assets/policies/lib_v4_cool/model_27000.pt",
+   "bytes": 6311175,
+   "sha256": "79c6b0f6b079c5d8f750d437b56ac4f3fea7dadbac38730d434b3f5cd9a08e87"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_cool/run_info.json",
+   "dst": "assets/policies/lib_v4_cool/run_info.json",
+   "bytes": 107382,
+   "sha256": "ccfb28b4711649a9807d0cb38240ef39a127451f92c8d47547b4178482072be4"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_cool/chunks.json",
+   "dst": "assets/policies/lib_v4_cool/chunks.json",
+   "bytes": 1895,
+   "sha256": "6704bace7e8c0680ae3e19d1ff98a11ac29a956294fcec7dfbe84049e267de8f"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_cool/params/env.yaml",
+   "dst": "assets/policies/lib_v4_cool/params/env.yaml",
+   "bytes": 65542,
+   "sha256": "1afce53344f8f99a65c55dcd47ae815f3d2a3e39712336e9ffcf1ba7bd0f143c"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/lib_v4_cool/params/agent.yaml",
+   "dst": "assets/policies/lib_v4_cool/params/agent.yaml",
+   "bytes": 877,
+   "sha256": "d8cb85e9a0979a2f4e693239449e62ba9140b25d1d6e3afc8fa460c7171fcea8"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_arms_x8_v4/model_22200.pt",
+   "dst": "assets/policies/vel_arms_x8_v4/model_22200.pt",
+   "bytes": 4973063,
+   "sha256": "e427e643b96b5e9575126a670dfcb892f86a622f9258512b5f3bb089f8573168"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_arms_x8_v4/run_info.json",
+   "dst": "assets/policies/vel_arms_x8_v4/run_info.json",
+   "bytes": 7456,
+   "sha256": "800b1e7eab562c206f297dd681c4d9f618dbed948803fb4614e6523a45a03a00"
+  },
+  {
+   "group": "policies",
+   "hf": "policies/vel_arms_x8_v4/chunks.json",
+   "dst": "assets/policies/vel_arms_x8_v4/chunks.json",
+   "bytes": 25468,
+   "sha256": "e5a7b02814e8604e7cc7284196761f250b55003874548a67ab2a95591b9f526b"
+  },
+  {
+   "group": "media",
+   "hf": "media/live_final_dashboard.mp4",
+   "dst": "assets/media/live_final_dashboard.mp4",
+   "bytes": 20243991,
+   "sha256": "3ae3a10fa8110db97b655560068a03e573043275bd7646fb878f59722100fcd3"
+  },
+  {
+   "group": "media",
+   "hf": "media/live_kimodo1_dashboard.mp4",
+   "dst": "assets/media/live_kimodo1_dashboard.mp4",
+   "bytes": 6991179,
+   "sha256": "4557cd6496d27bffd4f759a8261d7125290c38a7887621b867e8e0a4bbbf7524"
+  },
+  {
+   "group": "media",
+   "hf": "media/live_text_demo3_dashboard.mp4",
+   "dst": "assets/media/live_text_demo3_dashboard.mp4",
+   "bytes": 18792943,
+   "sha256": "e98d16099dd66df76b58c76783647594a32fe19b10c0ce489d47a62e14272323"
+  },
+  {
+   "group": "media",
+   "hf": "media/kimodo_gen_wave_cem60_dashboard.mp4",
+   "dst": "assets/media/kimodo_gen_wave_cem60_dashboard.mp4",
+   "bytes": 2709424,
+   "sha256": "01fd8fc8f86034e00183bd05a91ca120777833795f825774f01bb2dc9a058da7"
+  },
+  {
+   "group": "media",
+   "hf": "media/kimodo_walk_froude_allfix_smooth_5800_dashboard.mp4",
+   "dst": "assets/media/kimodo_walk_froude_allfix_smooth_5800_dashboard.mp4",
+   "bytes": 15335231,
+   "sha256": "6a6f2a7177e7383ccf473fc67eefeb4e36060741a947ba610d6f5ce7be50c273"
+  },
+  {
+   "group": "media",
+   "hf": "media/kimodo_walk_hwpass_3184_dashboard.mp4",
+   "dst": "assets/media/kimodo_walk_hwpass_3184_dashboard.mp4",
+   "bytes": 16138155,
+   "sha256": "292aa8e798f6ed0505a28f2fa43fcd508c00cdcb8f917bded4571cf8f2f36280"
+  },
+  {
+   "group": "media",
+   "hf": "media/lafan_walk_smooth_elbow_8000_dashboard.mp4",
+   "dst": "assets/media/lafan_walk_smooth_elbow_8000_dashboard.mp4",
+   "bytes": 13581550,
+   "sha256": "3dd802ca83bdda52fcd665a0f57248b959985171183d680d073d1f35d3e4292b"
+  },
+  {
+   "group": "media",
+   "hf": "media/lafan_walk_deployable_kstop_feet_3100_dashboard.mp4",
+   "dst": "assets/media/lafan_walk_deployable_kstop_feet_3100_dashboard.mp4",
+   "bytes": 13941322,
+   "sha256": "8d6f527a5ec7b11004d8299959d2bc96156743c102d7eef32a2a158f691fac85"
+  },
+  {
+   "group": "media",
+   "hf": "media/lafan_walk_4way_compare.mp4",
+   "dst": "assets/media/lafan_walk_4way_compare.mp4",
+   "bytes": 8769862,
+   "sha256": "e480716534d4ecaff13b6ae995700a8287953582567819cdc9d55269bd8123eb"
+  },
+  {
+   "group": "media",
+   "hf": "media/rough_terrain_b_5500_dashboard.mp4",
+   "dst": "assets/media/rough_terrain_b_5500_dashboard.mp4",
+   "bytes": 7049361,
+   "sha256": "d60c2bfd5016d011b520188fc7a00c4b8de98c497544d587a263acd9b78f95c5"
+  },
+  {
+   "group": "media",
+   "hf": "media/gait3b_ft_1200_dashboard.mp4",
+   "dst": "assets/media/gait3b_ft_1200_dashboard.mp4",
+   "bytes": 8846827,
+   "sha256": "4f3c604987dd531fa8439b7e06907ccd159f7de9db0fde715caec2938a8e4f1f"
+  },
+  {
+   "group": "media",
+   "hf": "media/asap_walk_hw_reg_4700_dashboard.mp4",
+   "dst": "assets/media/asap_walk_hw_reg_4700_dashboard.mp4",
+   "bytes": 6337099,
+   "sha256": "d8a54486bc4de7d02ecde241b68e6e9ac812a292ddaf61fea460f2134a34fa42"
+  },
+  {
+   "group": "media",
+   "hf": "media/take102_reference_vs_cloud_policy.mp4",
+   "dst": "assets/media/take102_reference_vs_cloud_policy.mp4",
+   "bytes": 6995608,
+   "sha256": "fed13d94a5b098518c1eaf36a25fcc4e267da42f7bcb38aa9e0e1d7e35cf98f4"
+  },
+  {
+   "group": "media",
+   "hf": "media/dropbear_s8_push_terrain.mp4",
+   "dst": "assets/media/dropbear_s8_push_terrain.mp4",
+   "bytes": 8903084,
+   "sha256": "703216e2ba90f4b6214437dd651363702d1fd2251423a30d35aef8a92b44982f"
+  },
+  {
+   "group": "media",
+   "hf": "media/dropbear_s9_arms.mp4",
+   "dst": "assets/media/dropbear_s9_arms.mp4",
+   "bytes": 6428187,
+   "sha256": "fd6daa7652ead95349ce91e304e4b6dd4ab538365e18df9e77555c3c3e3d595e"
   }
  ]
 }
