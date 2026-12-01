@@ -173,3 +173,91 @@ def test_real_screen_ambient_passthrough(lib, tmp_path):
         assert cur["screen"]["thresh"]["sus"][0] == {25.0: 1.0905, 45.0: 0.9339}[amb]
     assert chl.main([str(lib), "--name", "tdef", "--out-dir", str(tmp_path)]) == 0  # default = design ambient
     assert json.loads((tmp_path / "tdef.json").read_text(encoding="utf-8"))["curation"]["screen"]["ambient_C"] == 45.0
+
+
+# --- item 425: optional speed gate (hw_motion_feasibility) -------------------------------------------------------------
+
+def _speedup(lib, clip, rad_s, motor="LH_yaw", frames=5):
+    """Rewrite ``clip``'s NPZ with ``|joint_vel| = rad_s`` on ``motor`` for ``frames`` frames and re-pin the manifest."""
+    import numpy as np
+    p = lib.parent.parent / "synthetic" / f"{clip}.npz"
+    z = dict(np.load(p, allow_pickle=True))
+    k = [str(n) for n in z["joint_names"]].index(motor)
+    qd = z["joint_vel"].copy()
+    qd[:frames, k] = rad_s
+    z["joint_vel"] = qd
+    np.savez(p, **z)
+    m = _load(lib)
+    for c in m["clips"]:
+        if c["name"] == clip:
+            c["sha256"] = _sha(p)
+    lib.write_text(json.dumps(m), encoding="utf-8")
+
+
+def _lh_yaw_speeds(map_name="user_2026_09_25"):
+    from dropbear_wbc.robots.hw_motor_specs import joint_hw_params
+    p = joint_hw_params(map_name)["LH_yaw"]
+    return p["no_load_speed"], p["no_load_speed"] * (1.0 - p["peak_torque"] / p["saturation_effort"])
+
+
+def _speed_res(lib, gate, tmp_path, name):
+    sj = tmp_path / f"screen_{name}.json"
+    sj.write_text(json.dumps(_screen(lib, {n: "ok" for n in CLIPS})), encoding="utf-8")
+    assert chl.main([str(lib), "--screen-json", str(sj), "--speed-gate", gate, "--name", name,
+                     "--out-dir", str(tmp_path), "--no-verify"]) == 0  # edited NPZ: validation verdict is stale
+    return json.loads((tmp_path / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def test_speed_gate_excludes_clip_over_noload(lib, tmp_path):
+    """A torque-ok clip whose reference exceeds the shoulder-pitch no-load speed is HIGH (excluded) with
+    --speed-gate high, warn (kept) with warn, and untouched with the default off (notes/419: 29/122 such clips)."""
+    nl, _ = _lh_yaw_speeds()
+    _speedup(lib, "wave_right", 1.2 * nl)
+    off = _speed_res(lib, "off", tmp_path, "off")
+    assert [c["name"] for c in off["clips"]] == list(CLIPS)
+    assert off["curation"]["speed"]["gate"] == "off" and "speed" not in off["curation"]["decisions"][1]
+    hi = _speed_res(lib, "high", tmp_path, "hi")
+    assert [c["name"] for c in hi["clips"]] == ["stand", "arm_swing", "squat_lite"]
+    assert hi["curation"]["excluded"] == ["wave_right"]
+    assert hi["curation"]["counts"] == {"HIGH": 1, "warn": 0, "ok": 3, "unscreened": 0}
+    sp = hi["curation"]["speed"]
+    assert sp["gate"] == "high" and sp["map"] == "user_2026_09_25"
+    assert sp["clips_over_noload"] == 1 and sp["raised_by_speed"] == 1 and sp["errors"] == []
+    d = {x["name"]: x for x in hi["curation"]["decisions"]}["wave_right"]
+    assert d["torque_severity"] == "ok" and d["severity"] == "HIGH" and d["action"] == "exclude"
+    assert d["speed"]["motors_over_noload"] == ["LH_yaw"] and d["speed"]["over_noload_frac"] > 0
+    assert any("LH_yaw speed over_noload" in f for f in d["findings"])
+    wa = _speed_res(lib, "warn", tmp_path, "wa")
+    assert [c["name"] for c in wa["clips"]] == list(CLIPS)
+    assert {x["name"]: x["severity"] for x in wa["curation"]["decisions"]}["wave_right"] == "warn"
+
+
+def test_speed_gate_peak_torque_speed_is_warn_only(lib, tmp_path):
+    """Between the peak-torque speed and no-load: warn under both gates (kept by default), never HIGH."""
+    nl, pk = _lh_yaw_speeds()
+    _speedup(lib, "stand", 0.5 * (nl + pk))
+    for gate in ("high", "warn"):
+        r = _speed_res(lib, gate, tmp_path, f"pk_{gate}")
+        assert [c["name"] for c in r["clips"]] == list(CLIPS)
+        d = {x["name"]: x for x in r["curation"]["decisions"]}["stand"]
+        assert d["severity"] == "warn" and d["torque_severity"] == "ok"
+        assert d["speed"]["motors_over_noload"] == [] and d["speed"]["motors_over_peak_speed"] == ["LH_yaw"]
+        assert r["curation"]["speed"]["clips_over_peak_speed"] >= 1 and r["curation"]["speed"]["clips_over_noload"] == 0
+
+
+def test_speed_gate_never_lowers_torque_severity_and_fails_closed(lib):
+    res = _screen(lib, {"stand": "HIGH", "wave_right": "warn", "arm_swing": "ok", "squat_lite": "ok"})
+    slow = {"motors": {"LH_yaw": {"over_noload_frac": 0.0, "over_peak_speed_frac": 0.0, "max_speed": 1.0,
+                                  "no_load": 8.38, "peak_torque_speed": 6.22}},
+            "worst": {"over_noload_frac": 0.0, "over_peak_speed_frac": 0.0}}
+    paths = [str(p) for p in chl.resolve_clip_paths(_load(lib), lib)]
+    sel = chl.curate(_load(lib), lib, res, speed={p: slow for p in paths}, speed_gate="high")
+    assert [c["name"] for c in sel["clips"]] == ["wave_right", "arm_swing", "squat_lite"]
+    assert {d["name"]: d["severity"] for d in sel["decisions"]} == {"stand": "HIGH", "wave_right": "warn",
+                                                                    "arm_swing": "ok", "squat_lite": "ok"}
+    with pytest.raises(RuntimeError, match="could not be screened"):  # a missing speed report fails closed
+        chl.curate(_load(lib), lib, res, speed={p: slow for p in paths[:3]}, speed_gate="high")
+    with pytest.raises(ValueError):
+        chl.curate(_load(lib), lib, res, speed_gate="high")
+    with pytest.raises(ValueError):
+        chl.speed_severity(slow, "exclude")

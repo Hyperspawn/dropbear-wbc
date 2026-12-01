@@ -20,6 +20,13 @@ Rules (fail closed):
   multiplies the clip's prior weight; the library refuses weight 0).
 * ``--peak-only warn`` downgrades a clip that is HIGH only through instantaneous ``peak`` findings (18 of 27 HIGH clips
   in accepted_v8push) to warn; sustained (``sus``) and static HIGH always stay HIGH.
+* ``--speed-gate`` (default ``off``; item 425, notes/419): the torque screen does not see motor SPEED. With ``high``
+  or ``warn`` every screened clip also gets ``tools/hw_motion_feasibility.clip_report`` on the screen's motor map: a
+  clip whose reference ``joint_vel`` exceeds a motor's no-load speed in any frame (``over_noload_frac > 0``, not
+  trackable at any load) is raised to HIGH (``high``) or warn (``warn``); one that only exceeds the speed where the
+  motor still makes peak torque (``over_peak_speed_frac > 0``) is raised to warn. The clip's severity is the worse of
+  torque and speed, then ``--high`` / ``--warn`` apply as usual. ``curation.speed`` records the mode, map and counts,
+  and every decision keeps ``torque_severity`` and ``speed`` (worst fractions, offending motors).
 * A clip the screen could not process (missing NPZ, load error, not in ``--screen-json``) stops the tool (exit 2)
   unless ``--unscreened exclude`` or ``--unscreened keep`` is given; the choice is recorded per clip.
 * The result is validated with ``motion_library.parse_manifest`` and, unless ``--no-verify``, loaded with
@@ -45,6 +52,8 @@ for _p in (REPO / "source", REPO / "tools"):
 TOOL = "tools/curate_hw_library.py"
 SCHEMA = "dropbear-hw-library-curation-v1"
 SEVERITIES = ("HIGH", "warn", "ok")
+SPEED_GATES = ("off", "warn", "high")
+_RANK = {"ok": 0, "warn": 1, "HIGH": 2}
 
 
 def _sha256(path: Path) -> str:
@@ -85,14 +94,62 @@ def is_peak_only_high(rec: dict) -> bool:
     return bool(highs) and all(f["metric"] == "peak" for f in highs)
 
 
+def speed_severity(report: dict, gate: str) -> tuple[str, list[str]]:
+    """Severity + findings of one ``hw_motion_feasibility.clip_report`` under ``gate`` (``off`` / ``warn`` / ``high``).
+
+    Over a motor's no-load speed in any frame -> HIGH (``high``) or warn (``warn``); only over its peak-torque speed
+    -> warn; else ok. ``off`` -> ok (findings still listed for the record).
+    """
+    if gate not in SPEED_GATES:
+        raise ValueError(f"bad speed gate {gate!r}: use {', '.join(SPEED_GATES)}")
+    sev, findings = "ok", []
+    for m, r in report["motors"].items():
+        if r["over_noload_frac"] > 0:
+            s = "HIGH" if gate == "high" else "warn"
+            findings.append(f"{m} speed over_noload {r['over_noload_frac']} (max {r['max_speed']} > no-load "
+                            f"{r['no_load']} rad/s) {s if gate != 'off' else 'not gated'}")
+        elif r["over_peak_speed_frac"] > 0:
+            s = "warn"
+            findings.append(f"{m} speed over_peak_speed {r['over_peak_speed_frac']} (max {r['max_speed']} > "
+                            f"{r['peak_torque_speed']} rad/s) {s if gate != 'off' else 'not gated'}")
+        else:
+            continue
+        if gate != "off" and _RANK[s] > _RANK[sev]:
+            sev = s
+    return sev, findings
+
+
+def speed_reports(paths, map_name: str) -> tuple[dict, list[dict]]:
+    """``hw_motion_feasibility.clip_report`` per existing NPZ (key: resolved path) on ``map_name``; errors listed."""
+    import math
+
+    import hw_motion_feasibility as hmf
+    from dropbear_wbc.robots.hw_motor_specs import joint_hw_params
+    params = joint_hw_params(map_name)
+    reps, errs = {}, []
+    for p in paths:
+        try:
+            reps[str(Path(p).resolve())] = hmf.clip_report(Path(p), params, math.radians(2.0))
+        except Exception as exc:  # noqa: BLE001  (recorded; the clip then counts as unscreened)
+            errs.append({"clip": str(p), "error": f"{type(exc).__name__}: {exc}"})
+    return reps, errs
+
+
 def curate(manifest: dict, manifest_path: Path, screen_res: dict, *, high=("exclude", 1.0), warn=("keep", 1.0),
-           unscreened: str | None = None, peak_only: str = "high") -> dict:
+           unscreened: str | None = None, peak_only: str = "high", speed: dict | None = None,
+           speed_gate: str = "off") -> dict:
     """Pure selection: ``{"clips": [...kept entries...], "decisions": [...every clip...], "unscreened": [...]}``.
 
     ``screen_res`` is a ``motion_duty_screen.screen`` result (``clips[*].path``/``worst``/``findings``).
     ``peak_only="warn"`` treats a clip that is HIGH only through instantaneous ``peak`` findings as warn.
     Raises ``RuntimeError`` when a clip is unscreened (or its bytes differ from the pin) and ``unscreened`` is None.
+    ``speed`` maps resolved NPZ path -> ``hw_motion_feasibility.clip_report``; with ``speed_gate`` ``warn``/``high``
+    a screened clip without a speed report counts as unscreened (fail closed).
     """
+    if speed_gate not in SPEED_GATES:
+        raise ValueError(f"bad speed gate {speed_gate!r}: use {', '.join(SPEED_GATES)}")
+    if speed_gate != "off" and speed is None:
+        raise ValueError("speed_gate needs speed reports")
     by_path = {}
     for rec in screen_res.get("clips", []):
         by_path[str(Path(rec["path"]).resolve())] = rec
@@ -102,10 +159,14 @@ def curate(manifest: dict, manifest_path: Path, screen_res: dict, *, high=("excl
         name = entry.get("name") or path.stem
         rec = by_path.get(str(path))
         reason = None
+        srep = (speed or {}).get(str(path))
         if rec is None:
             reason = "screen error (see the screen's errors)" if path.is_file() else f"NPZ missing: {path}"
         elif entry.get("sha256") and path.is_file() and _sha256(path) != entry["sha256"]:
             reason = "NPZ bytes differ from the manifest pin"
+            rec = None
+        elif speed_gate != "off" and srep is None:
+            reason = "speed check error (see speed_errors)"
             rec = None
         w0 = float(entry.get("weight", 1.0))
         if rec is None:
@@ -114,7 +175,7 @@ def curate(manifest: dict, manifest_path: Path, screen_res: dict, *, high=("excl
                 decisions.append({"name": name, "severity": "unscreened", "action": "error", "reason": reason})
                 continue
             kind, factor = (unscreened, 1.0)
-            sev, findings = "unscreened", []
+            sev, findings, tsev, sp = "unscreened", [], None, None
         else:
             sev = rec["worst"]
             if sev not in SEVERITIES:
@@ -123,8 +184,22 @@ def curate(manifest: dict, manifest_path: Path, screen_res: dict, *, high=("excl
             if sev == "HIGH" and peak_only == "warn" and is_peak_only_high(rec):
                 sev = "warn"
                 findings.append("peak-only HIGH treated as warn")
+            tsev, sp = sev, None
+            if srep is not None:
+                ssev, sfind = speed_severity(srep, speed_gate)
+                findings += sfind
+                sp = {"severity": ssev, "over_noload_frac": srep["worst"]["over_noload_frac"],
+                      "over_peak_speed_frac": srep["worst"]["over_peak_speed_frac"],
+                      "motors_over_noload": [m for m, r in srep["motors"].items() if r["over_noload_frac"] > 0],
+                      "motors_over_peak_speed": [m for m, r in srep["motors"].items() if r["over_peak_speed_frac"] > 0]}
+                if _RANK[ssev] > _RANK[sev]:
+                    sev = ssev
             kind, factor = actions[sev]
         d = {"name": name, "severity": sev, "action": kind, "weight_in": w0, "findings": findings}
+        if tsev is not None:
+            d["torque_severity"] = tsev
+        if sp is not None:
+            d["speed"] = sp
         if reason:
             d["reason"] = reason
         if kind == "exclude":
@@ -168,6 +243,9 @@ def main(argv=None) -> int:
                     help="what to do with clips the screen could not process (default: stop, exit 2)")
     ap.add_argument("--peak-only", choices=("high", "warn"), default="high",
                     help="clips HIGH only through instantaneous peak findings: keep as HIGH (default) or treat as warn")
+    ap.add_argument("--speed-gate", choices=SPEED_GATES, default="off",
+                    help="also check reference joint speed on the screen's motor map (hw_motion_feasibility): over "
+                         "no-load -> HIGH (high) or warn (warn), over peak-torque speed -> warn (default off)")
     ap.add_argument("--screen-json", type=Path, default=None, help="reuse a motion_duty_screen.py --json result")
     ap.add_argument("--map", default="user_2026_09_25")
     ap.add_argument("--window", type=float, default=None, help="screen window [s] (default: the screen's 2.0)")
@@ -212,9 +290,14 @@ def main(argv=None) -> int:
         print(f"  screen error {e['clip']}: {e['error'][:160]}", flush=True)
     if len(errs) > 3:
         print(f"  ... {len(errs) - 3} more screen errors", flush=True)
+    sreps, serrs = None, []
+    if a.speed_gate != "off":
+        sreps, serrs = speed_reports([p for p in resolve_clip_paths(manifest, src) if p.is_file()], res["map"])
+        for e in serrs[:3]:
+            print(f"  speed check error {e['clip']}: {e['error'][:160]}", flush=True)
     try:
         sel = curate(manifest, src, res, high=high, warn=warn, unscreened=a.unscreened,
-                     peak_only=a.peak_only)
+                     peak_only=a.peak_only, speed=sreps, speed_gate=a.speed_gate)
     except RuntimeError as exc:
         print(f"refused: {exc}", flush=True)
         return 2
@@ -231,10 +314,19 @@ def main(argv=None) -> int:
         ap.error("output would overwrite the source manifest; pick another --name")
     counts = {s: sum(d["severity"] == s for d in sel["decisions"]) for s in (*SEVERITIES, "unscreened")}
     excluded = [d["name"] for d in sel["decisions"] if d["action"] == "exclude"]
+    sp = [d["speed"] for d in sel["decisions"] if "speed" in d]
+    speed_rec = {"gate": a.speed_gate, "map": res["map"] if a.speed_gate != "off" else None,
+                 "source": "tools/hw_motion_feasibility.py clip_report" if a.speed_gate != "off" else None,
+                 "clips_over_noload": sum(bool(s["motors_over_noload"]) for s in sp),
+                 "clips_over_peak_speed": sum(bool(s["motors_over_peak_speed"]) for s in sp),
+                 "raised_by_speed": sum(1 for d in sel["decisions"] if "speed" in d
+                                        and _RANK[d["severity"]] > _RANK[d["torque_severity"]]),
+                 "errors": serrs}
     new = {
         "schema": manifest["schema"],
         "name": name,
         "description": (f"Hardware-curated {manifest.get('name')!r}: arm-duty screen HIGH -> {a.high}, warn -> {a.warn}"
+                        f"{', speed gate ' + a.speed_gate if a.speed_gate != 'off' else ''}"
                         f" ({len(excluded)} of {len(manifest['clips'])} clips excluded) at {res['ambient_C']:g} C "
                         f"ambient, generated by {TOOL}. "
                         "For hw_* training; sim-only training keeps the source manifest."),
@@ -250,6 +342,7 @@ def main(argv=None) -> int:
             "policy": {"HIGH": a.high, "warn": a.warn, "ok": "keep", "unscreened": a.unscreened or "error",
                        "peak_only_high": a.peak_only},
             "counts": counts,
+            "speed": speed_rec,
             "excluded": excluded,
             "decisions": sel["decisions"],
         },
@@ -262,7 +355,10 @@ def main(argv=None) -> int:
         if d["severity"] != "ok":
             print(f"  {d['action']:<8} {d['severity']:<10} {d['name']:<60} {'; '.join(d['findings'])[:120]}", flush=True)
     print(f"{name}: {len(new['clips'])} of {len(manifest['clips'])} clips kept "
-          f"(HIGH {counts['HIGH']}, warn {counts['warn']}, ok {counts['ok']}, unscreened {counts['unscreened']})",
+          f"(HIGH {counts['HIGH']}, warn {counts['warn']}, ok {counts['ok']}, unscreened {counts['unscreened']}"
+          + (f"; speed gate {a.speed_gate}: {speed_rec['clips_over_noload']} over no-load, "
+             f"{speed_rec['clips_over_peak_speed']} over peak-torque speed, {speed_rec['raised_by_speed']} raised"
+             if a.speed_gate != "off" else "") + ")",
           flush=True)
     if a.dry_run:
         print("dry run: nothing written", flush=True)
