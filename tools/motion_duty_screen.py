@@ -29,10 +29,18 @@ HIGH (the reference asks for more than the motor's peak: tracking error by const
 static ``sus`` >= 0.8 warn, >= 1.0 HIGH (gravity-only pose hold; with zero payload the worst X8 Pro elbow pose is
 ~0.93x rated, so any payload or brace pushes a warned hold over rated). ``--fail-on high|warn`` exits 1 when any clip reaches that level. This is a REFERENCE screen: the
 trained policy can brace differently (ISSUES #10), so ``telemetry_issue_scan`` (``thermal`` + ``sustained``) remains the
-gate on rollouts. Payload is zero (no grasp point in any model).
+gate on rollouts.
+
+Payload (``--payload_kg``, default 0 = the bare CAD arm, outputs unchanged): a point mass per hand, rigidly welded to
+each wrist-roll link (``PAYLOAD_BODIES``) ``--payload_dist_m`` (default 0.095 m, the 1 kg hand of main's
+tools/arm_load_test.py) beyond the wrist-roll joint along that link's centre-of-mass direction (the forearm axis), the
+same placement as arm_load_test.py. It is ON TOP of the CAD's 0.65 kg wrist servo bank. Because it is part of the MJCF
+model, both bases see it: ``static`` adds its gravity torque, ``dynamic`` adds gravity plus its m*a (the point's linear
+acceleration from the clip's joint and root motion; a point has no rotational inertia).
 
 usage: python tools/motion_duty_screen.py <clip.npz | dir | library.json> [...] [--map user_2026_09_25]
-       [--window 2.0] [--ambient_C 45] [--md out.md] [--json out.json] [--fail-on high]
+       [--window 2.0] [--ambient_C 45] [--payload_kg 0] [--payload_dist_m 0.095] [--md out.md] [--json out.json]
+       [--fail-on high]
 Needs mujoco (requirements/tests-cpu.txt).
 """
 from __future__ import annotations
@@ -62,6 +70,8 @@ SUS_TRIP_MAX_S = 3600.0  # per-motor sus_trip_s horizon
 DEFAULT_WINDOW_S = 2.0
 DEFAULT_LP_HZ = 6.0  # zero-phase Gaussian low-pass before differentiating (50 Hz clips hit joint stops in one frame)
 J_REFRESH = 5  # frames between motor-Jacobian refreshes (arm LUTs are smooth)
+PAYLOAD_BODIES = ("left_wrist_roll_link", "right_wrist_roll_link")  # most distal arm links of the serial MJCF
+DEFAULT_PAYLOAD_DIST_M = 0.095  # beyond the wrist-roll joint: the 1 kg hand of tools/arm_load_test.py LOADS
 
 
 # ---------------------------------------------------------------- pure numpy helpers (unit-tested without mujoco)
@@ -191,13 +201,41 @@ def load_clip(path: Path) -> dict:
 
 # ---------------------------------------------------------------- plant
 class ArmDutyPlant:
-    def __init__(self, xml: Path | None = None, calib: Path | None = None):
+    def __init__(self, xml: Path | None = None, calib: Path | None = None, payload_kg: float = 0.0,
+                 payload_dist_m: float = DEFAULT_PAYLOAD_DIST_M):
         import mujoco
 
         from dropbear_wbc.kinematics.semantic import MOTOR_NAMES, SEMANTIC_NAMES, SemanticMap
 
         self.mj = mujoco
-        self.m = mujoco.MjModel.from_xml_path(str(xml or REPO / "data/robot/dropbear_serial.xml"))
+        xml_path = str(xml or REPO / "data/robot/dropbear_serial.xml")
+        payload_kg = float(payload_kg)
+        if not np.isfinite(payload_kg) or payload_kg < 0.0:
+            raise ValueError(f"payload_kg must be >= 0, got {payload_kg}")
+        self.payload_kg = payload_kg
+        self.payload_dist_m = float(payload_dist_m)
+        self.payload_points: dict[str, list[float]] = {}
+        if payload_kg > 0.0:
+            # point mass welded to each wrist-roll link (no joint), placed like tools/arm_load_test.py: dist beyond the
+            # wrist-roll joint (the link origin) along the link's CoM direction. Inside the model, so mj_inverse sees
+            # its gravity (static) and its gravity + m*a (dynamic).
+            spec = mujoco.MjSpec.from_file(xml_path)
+            for b in PAYLOAD_BODIES:
+                body = spec.body(b)
+                if body is None:
+                    raise ValueError(f"payload body {b!r} not in {xml_path}")
+                u = np.asarray(body.ipos, dtype=float)
+                pos = self.payload_dist_m * u / np.linalg.norm(u)
+                pl = body.add_body(name=f"{b}_payload", pos=pos.tolist())
+                pl.mass = payload_kg
+                pl.ipos = [0.0, 0.0, 0.0]  # MjSpec otherwise leaves ipos = pos (CoM 2x too far out)
+                pl.iquat = [1.0, 0.0, 0.0, 0.0]
+                pl.inertia = [0.0, 0.0, 0.0]
+                pl.explicitinertial = True
+                self.payload_points[b] = [float(x) for x in pos]
+            self.m = spec.compile()
+        else:
+            self.m = mujoco.MjModel.from_xml_path(xml_path)
         self.d = mujoco.MjData(self.m)
         self.sm = SemanticMap(json.loads(Path(calib or REPO / "data/calibration/dropbear_semantic_calibration.json")
                                          .read_text(encoding="utf-8")))
@@ -315,12 +353,20 @@ class ArmDutyPlant:
 
 def screen(paths: list[Path], map_name: str = "user_2026_09_25", window_s: float = DEFAULT_WINDOW_S,
            dynamic: bool = True, plant: ArmDutyPlant | None = None, lp_hz: float | None = DEFAULT_LP_HZ,
-           ambient_C: float = DESIGN_AMBIENT_C) -> dict:
+           ambient_C: float = DESIGN_AMBIENT_C, payload_kg: float | None = None,
+           payload_dist_m: float = DEFAULT_PAYLOAD_DIST_M) -> dict:
+    """``payload_kg`` None = whatever ``plant`` carries (0 for a new plant); a value must match a given plant's."""
     from dropbear_wbc.robots.hw_motor_specs import JOINT_MOTOR_MAPS, MOTOR_MODELS
 
     tm = ThermalModel(ambient_C)
     thresh = thresholds(ambient_C)
-    plant = plant or ArmDutyPlant()
+    if plant is None:
+        plant = ArmDutyPlant(payload_kg=payload_kg or 0.0, payload_dist_m=payload_dist_m)
+    elif payload_kg is not None and (float(payload_kg) != plant.payload_kg
+                                     or (plant.payload_kg > 0 and float(payload_dist_m) != plant.payload_dist_m)):
+        raise ValueError(f"payload {payload_kg} kg @ {payload_dist_m} m != the plant's {plant.payload_kg} kg @ "
+                         f"{plant.payload_dist_m} m")
+    pkg = float(getattr(plant, "payload_kg", 0.0))
     mmap = JOINT_MOTOR_MAPS[map_name]
     arm = [plant.motor_names[j] for j in plant.arm_motors]
     models = [MOTOR_MODELS[mmap[n]] for n in arm]
@@ -367,14 +413,26 @@ def screen(paths: list[Path], map_name: str = "user_2026_09_25", window_s: float
         rec["worst"] = "HIGH" if "HIGH" in sevs else ("warn" if "warn" in sevs else "ok")
         clips.append(rec)
     thermal = duty_screen_thermal(ambient_C)
-    return {"schema": "dropbear-motion-duty-screen-v2", "map": map_name, "window_s": window_s, "lp_hz": lp_hz,
-            "basis": "dynamic" if dynamic else "static", "payload_kg": 0.0, "ambient_C": float(ambient_C),
-            "thresh": thresh, "thermal": thermal, "clips": clips, "errors": errors}
+    res = {"schema": "dropbear-motion-duty-screen-v2", "map": map_name, "window_s": window_s, "lp_hz": lp_hz,
+           "basis": "dynamic" if dynamic else "static", "payload_kg": pkg, "ambient_C": float(ambient_C),
+           "thresh": thresh, "thermal": thermal, "clips": clips, "errors": errors}
+    if pkg > 0.0:  # extra keys only with a payload: payload-0 output stays byte-identical to before item 426
+        res["payload"] = {"kg_per_hand": pkg, "dist_m": plant.payload_dist_m, "points_body": plant.payload_points,
+                          "note": "point mass per hand on top of the CAD 0.65 kg wrist servo bank; static = its "
+                                  "gravity, dynamic = gravity + m*a"}
+    return res
+
+
+def _payload_label(res: dict) -> str:
+    pkg = float(res.get("payload_kg", 0.0))
+    if pkg <= 0.0:
+        return "payload 0 kg"
+    return f"payload {pkg:g} kg per hand at {res['payload']['dist_m']:g} m past the wrist-roll joint"
 
 
 def to_markdown(res: dict) -> str:
     sw, sh = res["thresh"]["sus"]
-    L = [f"# Arm duty screen (map {res['map']}, window {res['window_s']} s, basis {res['basis']}, payload 0 kg)", "",
+    L = [f"# Arm duty screen (map {res['map']}, window {res['window_s']} s, basis {res['basis']}, {_payload_label(res)})", "",
          f"Ambient {res['ambient_C']:g} C (thermal constants ASSUMED): sus warn >= {sw:.3f}x rated (max continuous), "
          f"HIGH >= {sh:.3f}x rated (trips in {res['thermal']['sus_high_trip_s'] / 60:.2f} min from a soak).", "",
          f"Dynamic = inverse dynamics on a {res.get('lp_hz')} Hz zero-phase low-passed reference; static = gravity only. "
@@ -406,11 +464,16 @@ def main(argv: list[str] | None = None) -> int:
                          f"(default {DESIGN_AMBIENT_C:g}, ASSUMED)")
     ap.add_argument("--static-only", action="store_true", help="gravity only (skip finite-difference dynamics)")
     ap.add_argument("--lp-hz", type=float, default=DEFAULT_LP_HZ, help="reference low-pass before differentiating; 0 = raw")
+    ap.add_argument("--payload_kg", type=float, default=0.0,
+                    help="point mass per hand at each wrist-roll link [kg] (default 0 = bare CAD arm)")
+    ap.add_argument("--payload_dist_m", type=float, default=DEFAULT_PAYLOAD_DIST_M,
+                    help=f"payload distance beyond the wrist-roll joint along the forearm [m] "
+                         f"(default {DEFAULT_PAYLOAD_DIST_M:g}, arm_load_test.py's hand)")
     ap.add_argument("--md"); ap.add_argument("--json")
     ap.add_argument("--fail-on", choices=("high", "warn"), default=None)
     a = ap.parse_args(argv)
     res = screen(clip_paths(a.inputs), a.map, a.window, dynamic=not a.static_only, lp_hz=a.lp_hz,
-                 ambient_C=a.ambient_C)
+                 ambient_C=a.ambient_C, payload_kg=a.payload_kg, payload_dist_m=a.payload_dist_m)
     md = to_markdown(res)
     print(md)
     if a.md:

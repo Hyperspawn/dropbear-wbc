@@ -154,3 +154,152 @@ def test_cli_ambient_option(tmp_path, plant):
         assert mds.main([str(STAND), "--json", str(o)] + (["--ambient_C", amb] if amb else [])) == 0
         r = json.loads(o.read_text(encoding="utf-8"))
         assert r["ambient_C"] == (float(amb) if amb else 45.0) and r["thresh"]["sus"][0] == warn
+
+
+# ---------------------------------------------------------------- item 426: --payload_kg (point mass at each wrist)
+@pytest.fixture(scope="module")
+def plant_1kg():
+    return mds.ArmDutyPlant(payload_kg=1.0)
+
+
+def _payload_points_world(plant, root_pos, root_quat, qs, dist=mds.DEFAULT_PAYLOAD_DIST_M):
+    """World position and translational Jacobian (3, nv) of each hand's payload point, from the BARE plant's own
+    kinematics (independent of the payload model): dist beyond the wrist-roll origin along the link's CoM."""
+    m, d, mj = plant.m, plant.d, plant.mj
+    plant._set(root_pos, root_quat, qs)  # noqa: SLF001
+    mj.mj_kinematics(m, d)
+    mj.mj_comPos(m, d)
+    out = {}
+    for b in mds.PAYLOAD_BODIES:
+        bid = m.body(b).id
+        u = m.body_ipos[bid] / np.linalg.norm(m.body_ipos[bid])
+        p = d.xpos[bid] + d.xmat[bid].reshape(3, 3) @ (dist * u)
+        jac = np.zeros((3, m.nv))
+        mj.mj_jac(m, d, jac, None, p, bid)
+        out[b] = (p.copy(), jac)
+    return out
+
+
+def test_payload_zero_is_the_unchanged_default(plant, tmp_path):
+    """Default plant is the bare MJCF (no payload body); payload 0 gives the same result dict as before (payload_kg 0.0,
+    no extra keys, header 'payload 0 kg') and explicit --payload_kg 0 writes byte-identical JSON / md."""
+    m0 = mujoco.MjModel.from_xml_path(str(sdk_test_paths.ROOT / "data/robot/dropbear_serial.xml"))
+    assert plant.m.nbody == m0.nbody and plant.payload_kg == 0.0 and plant.payload_points == {}
+    assert np.array_equal(plant.m.body_mass, m0.body_mass)
+    p = _held_pose_clip(plant, tmp_path, -1.4)
+    r0 = mds.screen([p], plant=plant)
+    assert r0["payload_kg"] == 0.0 and "payload" not in r0
+    assert "payload 0 kg)" in mds.to_markdown(r0).splitlines()[0]
+    a, b = tmp_path / "a", tmp_path / "b"
+    assert mds.main([str(p), "--json", str(a) + ".json", "--md", str(a) + ".md"]) == 0
+    assert mds.main([str(p), "--payload_kg", "0", "--json", str(b) + ".json", "--md", str(b) + ".md"]) == 0
+    for ext in (".json", ".md"):
+        assert (tmp_path / ("a" + ext)).read_bytes() == (tmp_path / ("b" + ext)).read_bytes()
+    with pytest.raises(ValueError):
+        mds.ArmDutyPlant(payload_kg=-0.5)
+    with pytest.raises(ValueError):
+        mds.screen([p], plant=plant, payload_kg=1.0)  # a given plant's payload cannot be overridden silently
+
+
+def test_payload_adds_m_g_lever_to_static_and_dynamic(plant, plant_1kg, tmp_path):
+    """Raised straight arm held still: the 1 kg point adds exactly J_m^T J_p^T (0, 0, m g) to every arm motor in the
+    static basis (lever from the bare model's own kinematics), and the same in the dynamic basis (still clip);
+    the right elbow gains ~m g * horizontal lever, i.e. the hold gets worse (sign)."""
+    p = _held_pose_clip(plant, tmp_path, -1.4)
+    c = mds.load_clip(p)
+    t0 = plant.screen_torques(c)
+    t1 = plant_1kg.screen_torques(c)
+    i = len(c["qm"]) // 2
+    g = -plant.m.opt.gravity[2]
+    J = plant.jac_arm(c["qm"][i - i % mds.J_REFRESH])
+    pts = _payload_points_world(plant, c["root_pos"][i], c["root_quat"][i], t0["qs"][i])
+    tau_sem = sum(jac.T @ np.array([0.0, 0.0, 1.0 * g]) for _, jac in pts.values())[plant.sem_dadr]
+    expect = J.T @ tau_sem
+    for kind in ("static", "dynamic"):
+        delta = t1[kind][i] - t0[kind][i]
+        np.testing.assert_allclose(delta, expect, atol=0.02 * np.abs(expect).max() + 1e-3, err_msg=kind)
+    arm = [plant.motor_names[j] for j in plant.arm_motors]
+    k = arm.index("RH_elbow_joint")
+    # joint-side check: right elbow torque from the point = m g * horizontal lever about the elbow axis
+    m, d = plant.m, plant.d
+    plant._set(c["root_pos"][i], c["root_quat"][i], t0["qs"][i])  # noqa: SLF001
+    plant.mj.mj_kinematics(m, d)
+    jid = m.joint("right_elbow").id
+    r = pts["right_wrist_roll_link"][0] - d.xanchor[jid]
+    tau_joint = float(d.xaxis[jid] @ np.cross(r, [0.0, 0.0, -1.0 * g]))  # gravity torque on the joint
+    lever = float(np.linalg.norm(r[:2]))
+    assert abs(tau_joint) == pytest.approx(g * lever * abs(np.cross(d.xaxis[jid], [0, 0, 1])[:2] @ (r[:2] / lever)),
+                                           rel=1e-6)
+    sem_k = plant.sem_names.index("right_elbow")
+    assert pts["right_wrist_roll_link"][1][:, plant.sem_dadr[sem_k]] @ [0, 0, g] == pytest.approx(-tau_joint, rel=1e-6)
+    assert 0.15 < lever < 0.30 and abs(tau_joint) > 1.0  # forearm ~horizontal: >= 0.2 m to the point
+    # the hold gets harder: |static| grows at the right elbow and its sus ratio rises
+    assert abs(t1["static"][i, k]) > abs(t0["static"][i, k]) + 0.5 * abs(expect[k])
+    r0 = mds.screen([p], plant=plant)["clips"][0]["motors"]["RH_elbow_joint"]
+    r1 = mds.screen([p], plant=plant_1kg)["clips"][0]["motors"]["RH_elbow_joint"]
+    for kind in ("static", "dynamic"):
+        assert r1[kind]["sus"] > r0[kind]["sus"] + 0.1, (kind, r0[kind], r1[kind])
+    # linear in mass: 0.5 kg adds half
+    t5 = mds.ArmDutyPlant(payload_kg=0.5).screen_torques(c)
+    np.testing.assert_allclose(t5["static"][i] - t0["static"][i], 0.5 * (t1["static"][i] - t0["static"][i]), atol=1e-6)
+
+
+def test_payload_dynamic_includes_point_inertia(plant, plant_1kg, tmp_path):
+    """Swinging forearm + shoulder (1 Hz): the dynamic payload delta = J_m^T J_p^T m (a_p - g), with a_p the point's
+    acceleration from finite differences of its bare-model position along the low-passed reference; it differs from
+    the static (gravity-only) delta by the m*a term."""
+    z = dict(np.load(STAND, allow_pickle=True))
+    fps = float(z["fps"])
+    T = int(4 * fps)
+    t = np.arange(T) / fps
+    for k in list(z):
+        v = z[k]
+        if isinstance(v, np.ndarray) and v.ndim >= 1 and len(v) == len(z["motor_target"]) and k != "motor_names":
+            z[k] = np.repeat(v[:1], T, axis=0)
+    mn = [str(n) for n in z["motor_names"]]
+    q = z["motor_target"].copy()
+    q[:, mn.index("RH_yaw")] = -1.0 + 0.4 * np.sin(2 * np.pi * 1.0 * t)
+    q[:, mn.index("RH_elbow_joint")] = 0.3 + 0.2 * np.sin(2 * np.pi * 1.0 * t + 0.7)
+    z["motor_target"] = q
+    for k in ("body_lin_vel_w", "body_ang_vel_w"):
+        if k in z:
+            z[k] = np.zeros_like(z[k])
+    path = tmp_path / "swing.npz"
+    np.savez(path, **z)
+    c = mds.load_clip(path)
+    t0 = plant.screen_torques(c)
+    t1 = plant_1kg.screen_torques(c)
+    dt = 1.0 / fps
+    qsf = mds.gaussian_lp(t0["qs"], dt, mds.DEFAULT_LP_HZ)
+    P = np.stack([_payload_points_world(plant, c["root_pos"][i], c["root_quat"][i], qsf[i])
+                  ["right_wrist_roll_link"][0] for i in range(T)])
+    acc = np.gradient(np.gradient(P, dt, axis=0), dt, axis=0)
+    g = plant.m.opt.gravity
+    arm = [plant.motor_names[j] for j in plant.arm_motors]
+    ks = [arm.index(n) for n in ("RH_yaw", "RH_elbow_joint")]
+    err, ma = [], []
+    for i in range(int(fps), T - int(fps)):  # interior: away from the filter / gradient edges
+        J = plant.jac_arm(c["qm"][i - i % mds.J_REFRESH])
+        jac = _payload_points_world(plant, c["root_pos"][i], c["root_quat"][i], qsf[i])["right_wrist_roll_link"][1]
+        exp = (J.T @ (jac.T @ (1.0 * (acc[i] - g)))[plant.sem_dadr])[ks]
+        got = (t1["dynamic"][i] - t0["dynamic"][i])[ks]
+        stat = (J.T @ (jac.T @ (1.0 * -g))[plant.sem_dadr])[ks]
+        err.append(np.abs(got - exp).max())
+        ma.append(np.abs(exp - stat).max())
+    assert max(ma) > 0.3  # the m*a term is not negligible in this clip [N*m at the motor]
+    assert max(err) < 0.1 * max(ma), (max(err), max(ma))
+
+
+def test_payload_recorded_in_json_and_md(tmp_path):
+    o = tmp_path / "p.json"
+    md = tmp_path / "p.md"
+    assert mds.main([str(STAND), "--payload_kg", "0.5", "--json", str(o), "--md", str(md)]) == 0
+    import json
+    r = json.loads(o.read_text(encoding="utf-8"))
+    assert r["payload_kg"] == 0.5 and r["payload"]["kg_per_hand"] == 0.5
+    assert r["payload"]["dist_m"] == mds.DEFAULT_PAYLOAD_DIST_M
+    assert set(r["payload"]["points_body"]) == set(mds.PAYLOAD_BODIES)
+    for pt in r["payload"]["points_body"].values():
+        assert np.linalg.norm(pt) == pytest.approx(mds.DEFAULT_PAYLOAD_DIST_M) and pt[0] > 0.09
+    head = md.read_text(encoding="utf-8").splitlines()[0]
+    assert "payload 0.5 kg per hand at 0.095 m" in head
