@@ -72,6 +72,17 @@ DEFAULT_LP_HZ = 6.0  # zero-phase Gaussian low-pass before differentiating (50 H
 J_REFRESH = 5  # frames between motor-Jacobian refreshes (arm LUTs are smooth)
 PAYLOAD_BODIES = ("left_wrist_roll_link", "right_wrist_roll_link")  # most distal arm links of the serial MJCF
 DEFAULT_PAYLOAD_DIST_M = 0.095  # beyond the wrist-roll joint: the 1 kg hand of tools/arm_load_test.py LOADS
+# Shoulder gimbal lock (item 429). The semantic shoulder triple is the YXZ Euler decomposition of the segment
+# orientation, singular at roll = +-90 deg: with the measured axes ~4e-5 rad off ideal, pitch and yaw drift from the
+# motor angles by ~3e-6 rad^2 / d (d = distance to the lock): 0.01 deg at 1 deg, 1 deg at 0.01 deg, ~90 deg on it. The
+# serial MJCF then rotates its intermediate shoulder links (0.34 + 1.2 kg) away from the real motor chain, and the
+# finite-difference J = d sem / d motor is unbounded (156 N*m static shoulder roll at the lock vs 9.6 next to it).
+# The screen therefore evaluates the plant at the linear (motor-chain) triple near the lock, blended smoothly into the
+# exact triple between LOCK_LO_DEG and LOCK_HI_DEG from it; beyond LOCK_HI_DEG nothing changes. Only for groups whose
+# exact and linear triples agree to LOCK_LINEAR_TOL rad away from the lock (the shoulders; not the 10 deg-tilted hips).
+LOCK_LO_DEG = 1.0
+LOCK_HI_DEG = 5.0
+LOCK_LINEAR_TOL = 1e-3
 
 
 # ---------------------------------------------------------------- pure numpy helpers (unit-tested without mujoco)
@@ -200,6 +211,17 @@ def load_clip(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------- plant
+def _linear_matches_exact(g, n: int = 200, seed: int = 0) -> bool:
+    """True when a serial3 group's linear triple equals its exact Euler triple to LOCK_LINEAR_TOL rad at random
+    motor poses >= LOCK_HI_DEG from the lock (near-ideal axes in the Euler order), i.e. near the lock the linear
+    triple is the same mechanism."""
+    rng = np.random.default_rng(seed)
+    m = rng.uniform(-1.5, 1.5, (n, 22))
+    lin = g.linear(m)
+    keep = np.degrees(np.arcsin(np.minimum(1.0, np.abs(np.cos(lin[:, 1]))))) >= LOCK_HI_DEG
+    return bool(keep.any()) and float(np.abs(g.fwd(m[keep]) - lin[keep]).max()) < LOCK_LINEAR_TOL
+
+
 class ArmDutyPlant:
     def __init__(self, xml: Path | None = None, calib: Path | None = None, payload_kg: float = 0.0,
                  payload_dist_m: float = DEFAULT_PAYLOAD_DIST_M):
@@ -251,18 +273,50 @@ class ArmDutyPlant:
         if not np.allclose(self.m.site_quat[sid], [1.0, 0.0, 0.0, 0.0], atol=1e-6):
             raise ValueError("usd_world site is rotated in the pelvis frame; root conversion assumes identity")
         self.root_site_off = self.m.site_pos[sid].copy()
+        arm_pos = set(self.arm_motors)
+        self.lock_groups = [g for g in self.sm._serial if all(j in arm_pos for j in g.chain)
+                            and _linear_matches_exact(g)]
+        # lut1d arm motors (elbows): J is differenced inside the table grid (the table is flat outside it -> J = 0)
+        from dropbear_wbc.kinematics.semantic import _Lut1d
+        self.lut_grid = {obj.m: (float(obj.mg[0]), float(obj.mg[-1])) for _, obj in self.sm._single
+                         if isinstance(obj, _Lut1d) and obj.m in arm_pos}
 
     def to_sem(self, qm: np.ndarray) -> np.ndarray:
         s = self.sm.motor_to_semantic(qm, clip=False)
         return np.asarray(s[0] if isinstance(s, tuple) else s, dtype=float)
 
+    def lock_weight(self, qm: np.ndarray) -> np.ndarray:
+        """Per lock group: weight of the exact Euler triple (1 beyond LOCK_HI_DEG from the lock, 0 within
+        LOCK_LO_DEG, C1 smoothstep between), from the linear roll so it is itself smooth in the motors."""
+        w = []
+        for g in self.lock_groups:
+            d = np.degrees(np.arcsin(min(1.0, abs(float(np.cos(g.linear(qm)[1]))))))
+            x = min(1.0, max(0.0, (d - LOCK_LO_DEG) / (LOCK_HI_DEG - LOCK_LO_DEG)))
+            w.append(x * x * (3.0 - 2.0 * x))
+        return np.array(w)
+
+    def to_sem_screen(self, qm: np.ndarray) -> np.ndarray:
+        """Semantic pose the screen evaluates: :meth:`to_sem`, except the shoulder triples near the gimbal lock,
+        which blend into the linear motor-chain triple (see LOCK_LO_DEG)."""
+        s = self.to_sem(qm)
+        for g, w in zip(self.lock_groups, self.lock_weight(qm)):
+            if w < 1.0:
+                lin = g.linear(qm)
+                s[g.sem] = lin + w * (s[g.sem] - lin)
+        return s
+
     def jac_arm(self, qm: np.ndarray, h: float = 1e-4) -> np.ndarray:
-        """J[:, j] = d sem / d motor_j for the arm motors only, (n_sem, n_arm)."""
+        """J[:, j] = d sem / d motor_j of :meth:`to_sem_screen` for the arm motors only, (n_sem, n_arm). lut1d motors
+        outside their table grid take the end-segment slope."""
         J = np.zeros((len(self.sem_names), len(self.arm_motors)))
         for c, j in enumerate(self.arm_motors):
-            a = qm.copy(); b = qm.copy()
+            a = qm.copy()
+            if j in self.lut_grid:
+                lo, hi = self.lut_grid[j]
+                a[j] = min(max(a[j], lo + h), hi - h)
+            b = a.copy()
             a[j] += h; b[j] -= h
-            J[:, c] = (self.to_sem(a) - self.to_sem(b)) / (2 * h)
+            J[:, c] = (self.to_sem_screen(a) - self.to_sem_screen(b)) / (2 * h)
         return J
 
     def _set(self, root_pos, root_quat, qs, qd_s=None, root_v=None, root_w_local=None):
@@ -292,7 +346,9 @@ class ArmDutyPlant:
         else:
             qm_all = clip["qm"]
         T, dt = len(qm_all), 1.0 / clip["fps"]
-        qs = np.stack([self.to_sem(q) for q in qm_all])
+        qs = np.stack([self.to_sem_screen(q) for q in qm_all])
+        n_blend = int(sum(bool((self.lock_weight(q) < 1.0).any()) for q in qm_all))
+        lut_out = {j: int(((qm_all[:, j] < lo) | (qm_all[:, j] > hi)).sum()) for j, (lo, hi) in self.lut_grid.items()}
         qsf = gaussian_lp(qs, dt, lp_hz)
         qd = np.gradient(qsf, dt, axis=0) if T > 2 else np.zeros_like(qs)
         qdd = np.gradient(gaussian_lp(qd, dt, lp_hz), dt, axis=0) if T > 2 else np.zeros_like(qs)
@@ -328,7 +384,8 @@ class ArmDutyPlant:
                 d.qacc[self.sem_dadr] = qdd[i]
                 mj.mj_inverse(m, d)
                 tau_d[i] = J.T @ d.qfrc_inverse[arm_d]
-        out = {"dt": dt, "static": tau_s, "qs": qs}
+        out = {"dt": dt, "static": tau_s, "qs": qs, "lock_blend_frames": n_blend,
+               "lut_out_of_grid_frames": {self.motor_names[j]: n for j, n in lut_out.items() if n}}
         if dynamic:
             out["dynamic"] = tau_d
         return out
@@ -382,6 +439,11 @@ def screen(paths: list[Path], map_name: str = "user_2026_09_25", window_s: float
             continue
         rec = {"clip": c["name"], "path": c["path"], "frames": len(c["qm"]), "seconds": len(c["qm"]) * t["dt"],
                "motors": {}, "findings": []}
+        # keys only when used, so clips away from the shoulder lock / inside the elbow LUT keep their old output
+        if t.get("lock_blend_frames"):
+            rec["lock_blend_frames"] = t["lock_blend_frames"]
+        if t.get("lut_out_of_grid_frames"):
+            rec["lut_out_of_grid_frames"] = t["lut_out_of_grid_frames"]
         for kind in ("static", "dynamic"):
             if kind not in t:
                 continue
