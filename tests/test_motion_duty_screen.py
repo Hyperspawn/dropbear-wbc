@@ -441,3 +441,63 @@ def test_elbow_motor_outside_lut_grid_keeps_its_torque(plant, tmp_path):
     assert a > 0.5 and b == pytest.approx(a, rel=0.02), (a, b)
     assert res["out"]["lut_out_of_grid_frames"] == {"RH_elbow_joint": res["out"]["frames"]}
     assert "lut_out_of_grid_frames" not in res["in"]
+
+
+# ---------------------------------------------------------------- item 432: no joint-stop reaction in the screen
+def test_screen_model_runs_without_constraints(plant, plant_1kg):
+    """Every MuJoCo constraint is off in the screen's model (with and without payload): the serial MJCF's hinge
+    ranges are limit constraints whose stop reaction would otherwise enter qfrc_inverse."""
+    bit = int(mujoco.mjtDisableBit.mjDSBL_CONSTRAINT)
+    for p in (plant, plant_1kg):
+        assert p.m.opt.disableflags & bit
+    assert int(plant.m.jnt_limited[[plant.m.joint(plant.sem_names[i]).id for i in plant.limit_sem]].sum()) == 10
+
+
+def test_shoulder_roll_past_mjcf_range_reads_gravity_not_the_stop(plant):
+    """Arm adducted into the torso (LH/RH_pitch = +90 deg: shoulder roll -90 / +90 vs ranges [-10, 180] / [-180, 10]):
+    the static motor torque is the gravity potential gradient (~9.9 N*m, mirror of -90 deg), not the limit
+    constraint's ~10 kN*m reaction that the screen read before item 432."""
+    names = plant.motor_names
+    q0 = plant.sm.standing_motor_pos.copy()
+    for mot in ("LH_pitch", "RH_pitch"):
+        k = [names[j] for j in plant.arm_motors].index(mot)
+        q, qm = q0.copy(), q0.copy()
+        q[names.index(mot)] = np.deg2rad(90.0)
+        qm[names.index(mot)] = np.deg2rad(-90.0)
+        tau = _static_motor_tau(plant, q)
+        assert np.abs(tau - _chain_potential_tau(plant, q)).max() < 0.02, (mot, tau)
+        assert 5.0 < abs(tau[k]) < 12.0 and tau[k] == pytest.approx(-_static_motor_tau(plant, qm)[k], abs=0.05)
+        assert plant.limit_excess(plant.to_sem_screen(q)).max() > np.deg2rad(70.0)
+        m = plant.m
+        saved = m.opt.disableflags
+        try:  # the same pose with the constraints on: the stop reaction this guards against
+            m.opt.disableflags = 0
+            assert abs(_static_motor_tau(plant, q)[k]) > 1000.0
+        finally:
+            m.opt.disableflags = saved
+
+
+def test_clip_past_shoulder_range_is_counted_and_smooth(plant, tmp_path):
+    """Right shoulder roll swept 0 -> +30 deg (range ends at +10): torques stay smooth through the range end (no stop
+    reaction), the frames past it are counted with their worst excess; in-range clips carry no such keys."""
+    p, q = _sweep_clip(tmp_path, "RH_pitch", 0.0, 30.0, name="adduct.npz")
+    c = mds.load_clip(p)
+    t = plant.screen_torques(c)
+    k = [plant.motor_names[j] for j in plant.arm_motors].index("RH_pitch")
+    for kind in ("static", "dynamic"):
+        x = t[kind][20:-20, k]
+        assert np.abs(x).max() < 6.0 and np.abs(np.diff(x)).max() < 0.1, (kind, np.abs(x).max())
+    rec = mds.screen([p], plant=plant)["clips"][0]
+    n = rec["limit_violation_frames"]["right_shoulder_roll"]
+    hi = np.degrees(plant.m.jnt_range[plant.m.joint("right_shoulder_roll").id][1])
+    assert set(rec["limit_violation_frames"]) == {"right_shoulder_roll"}
+    assert abs(n - int((np.degrees(q) > hi).sum())) <= 3, n  # dynamic pose is the 6 Hz low-pass: +-a few frames
+    assert rec["limit_violation_max_deg"]["right_shoulder_roll"] == pytest.approx(30.0 - hi, abs=0.2)
+    assert rec["worst"] == "ok"  # reported, not gated
+    still = mds.screen([STAND], plant=plant)["clips"][0]
+    assert "limit_violation_frames" not in still and "limit_violation_max_deg" not in still
+    # rounding-level excess (box clips: elbow range end to 3e-8 deg, +-180 deg Euler wrap to 0.014 deg) is not reported
+    for deg, reported in ((hi + 0.02, False), (hi + 0.2, True)):
+        p, _ = _sweep_clip(tmp_path, "RH_pitch", deg, deg, name="edge.npz")
+        r = mds.screen([p], plant=plant)["clips"][0]
+        assert ("limit_violation_frames" in r) == reported, (deg, r.get("limit_violation_max_deg"))

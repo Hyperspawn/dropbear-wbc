@@ -15,6 +15,13 @@ Per clip, per arm motor (shoulder pitch/roll/yaw, elbow, wrist roll), on the ser
                reaches a joint stop in one frame give >1000 rad/s^2 and a 280 N*m elbow "demand").
                Arm dofs see no contact force in a tree, so no GRF model is needed for these motors.
 
+Both bases run with every MuJoCo constraint disabled (``SCREEN_DISABLE``): the serial MJCF's geoms cannot collide
+(conaffinity 0), but its hinge ranges are limit constraints, and ``mj_inverse`` on a reference pose outside a range adds
+the stop's soft-constraint reaction to ``qfrc_inverse`` (right arm adducted to RH_pitch = +90 deg, i.e. shoulder roll
++90 vs range [-180, 10] deg: 10.1 kN*m instead of 9.9 N*m gravity). A joint stop is not motor torque. Reference frames
+outside an arm joint's MJCF range by more than ``LIMIT_REPORT_TOL_DEG`` are reported per clip instead
+(``limit_violation_frames``, ``limit_violation_max_deg``; only when non-zero), not gated.
+
 Metrics (motor side, per motor model of ``--map``): ``peak`` = max |tau| / peak, ``rms`` = whole-clip RMS / rated (the
 duty if the clip is looped), ``sus`` = worst sliding ``--window`` s RMS / rated (a held pose inside a longer clip),
 ``over_s`` = longest run with |tau| > rated, ``over_frac`` = share of frames above rated. A clip shorter than the window
@@ -83,6 +90,11 @@ DEFAULT_PAYLOAD_DIST_M = 0.095  # beyond the wrist-roll joint: the 1 kg hand of 
 LOCK_LO_DEG = 1.0
 LOCK_HI_DEG = 5.0
 LOCK_LINEAR_TOL = 1e-3
+# mj_inverse must return the torque the joints need, not joint-stop / contact reactions (item 432): all constraints off.
+SCREEN_DISABLE = "mjDSBL_CONSTRAINT"
+# Reported range excess must exceed this: box clips sit on the elbow range end to float32 rounding (<= 3e-8 deg) and
+# cross the +-180 deg shoulder pitch/yaw ends by Euler wrap (<= 0.014 deg); neither is a pose outside the range.
+LIMIT_REPORT_TOL_DEG = 0.05
 
 
 # ---------------------------------------------------------------- pure numpy helpers (unit-tested without mujoco)
@@ -258,6 +270,7 @@ class ArmDutyPlant:
             self.m = spec.compile()
         else:
             self.m = mujoco.MjModel.from_xml_path(xml_path)
+        self.m.opt.disableflags |= int(getattr(mujoco.mjtDisableBit, SCREEN_DISABLE))
         self.d = mujoco.MjData(self.m)
         self.sm = SemanticMap(json.loads(Path(calib or REPO / "data/calibration/dropbear_semantic_calibration.json")
                                          .read_text(encoding="utf-8")))
@@ -274,6 +287,11 @@ class ArmDutyPlant:
             raise ValueError("usd_world site is rotated in the pelvis frame; root conversion assumes identity")
         self.root_site_off = self.m.site_pos[sid].copy()
         arm_pos = set(self.arm_motors)
+        # limited semantic joints moved by an arm motor (the dofs whose stop reaction used to leak into the screen)
+        arm_sem = sorted({i for i, n in enumerate(self.sem_names) if n.startswith(("left_", "right_"))
+                          and any(k in n for k in ("shoulder", "elbow", "wrist"))})
+        self.limit_sem = [i for i in arm_sem if self.m.jnt_limited[self.m.joint(self.sem_names[i]).id]]
+        self.limit_range = np.array([self.m.jnt_range[self.m.joint(self.sem_names[i]).id] for i in self.limit_sem])
         self.lock_groups = [g for g in self.sm._serial if all(j in arm_pos for j in g.chain)
                             and _linear_matches_exact(g)]
         # lut1d arm motors (elbows): J is differenced inside the table grid (the table is flat outside it -> J = 0)
@@ -318,6 +336,12 @@ class ArmDutyPlant:
             a[j] += h; b[j] -= h
             J[:, c] = (self.to_sem_screen(a) - self.to_sem_screen(b)) / (2 * h)
         return J
+
+    def limit_excess(self, qs: np.ndarray) -> np.ndarray:
+        """(T, n_limit) [rad] by which each limited arm semantic joint is outside its MJCF range (0 inside)."""
+        x = np.atleast_2d(qs)[:, self.limit_sem]
+        lo, hi = self.limit_range[:, 0], self.limit_range[:, 1]
+        return np.maximum(lo - x, 0.0) + np.maximum(x - hi, 0.0)
 
     def _set(self, root_pos, root_quat, qs, qd_s=None, root_v=None, root_w_local=None):
         d = self.d
@@ -384,8 +408,16 @@ class ArmDutyPlant:
                 d.qacc[self.sem_dadr] = qdd[i]
                 mj.mj_inverse(m, d)
                 tau_d[i] = J.T @ d.qfrc_inverse[arm_d]
+        ex = self.limit_excess(qs)
+        if dynamic:
+            ex = np.maximum(ex, self.limit_excess(qsf))
+        ex = np.where(ex > np.deg2rad(LIMIT_REPORT_TOL_DEG), ex, 0.0)
         out = {"dt": dt, "static": tau_s, "qs": qs, "lock_blend_frames": n_blend,
-               "lut_out_of_grid_frames": {self.motor_names[j]: n for j, n in lut_out.items() if n}}
+               "lut_out_of_grid_frames": {self.motor_names[j]: n for j, n in lut_out.items() if n},
+               "limit_violation_frames": {self.sem_names[s]: int((ex[:, k] > 0).sum())
+                                          for k, s in enumerate(self.limit_sem) if (ex[:, k] > 0).any()},
+               "limit_violation_max_deg": {self.sem_names[s]: float(np.degrees(ex[:, k].max()))
+                                           for k, s in enumerate(self.limit_sem) if (ex[:, k] > 0).any()}}
         if dynamic:
             out["dynamic"] = tau_d
         return out
@@ -444,6 +476,9 @@ def screen(paths: list[Path], map_name: str = "user_2026_09_25", window_s: float
             rec["lock_blend_frames"] = t["lock_blend_frames"]
         if t.get("lut_out_of_grid_frames"):
             rec["lut_out_of_grid_frames"] = t["lut_out_of_grid_frames"]
+        if t.get("limit_violation_frames"):  # reference outside an arm joint's MJCF range (not gated; item 432)
+            rec["limit_violation_frames"] = t["limit_violation_frames"]
+            rec["limit_violation_max_deg"] = t["limit_violation_max_deg"]
         for kind in ("static", "dynamic"):
             if kind not in t:
                 continue
