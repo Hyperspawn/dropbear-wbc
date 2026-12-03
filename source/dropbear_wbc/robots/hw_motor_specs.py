@@ -187,6 +187,65 @@ def motion_mode_tau_rail_status(map_name: str, overrides: dict[str, float] | Non
             "unknown": [j for j, r in zip(MOTOR_NAMES, rails) if not math.isfinite(r)]}
 
 
+MOTION_MODE_P_RANGE_RAD_BY_PROTOCOL: dict[str, float | None] = {"RMD-V3.9": 12.5, "RMD-V4.4": 12.566, "CEM-V4.4": None}
+"""Motion-mode ``p_des`` / reply ``p`` half range [rad] per protocol family (16-bit field over +-range; item 437).
+
+``RMD-V3.9`` (PROTO_V39 p89-90): +-12.5. ``RMD-V4.4`` (CAN protocol V4.4 260520, section 4.1 PDF p161-162; revision
+V4.4 item k, PDF p185 '-12.5 to 12.5 -> -12.566 to 12.566'): +-12.566 as printed (4*pi = 12.56637 differs by 3e-5
+relative; the manual's worked examples still use 12.5). Decoding a V4.4 reply with the V3.9 scale reports position
+x 12.5/12.566 (5.3 mrad short at 1 rad). ``CEM-V4.4``: no CEM-60 motion-mode scaling published (item 83) -> ``None``.
+v (+-45 rad/s, 12 bit), kp (0..500) and kd (0..5) are the same in both RMD tables; kd stays 0..5 although V4.4
+revision item c (PDF p184) says 'expanded 0-5 to 0-50' while section 4.1 still prints 0-5 (item 435: keep
+:data:`MOTION_MODE_LIMITS` kd_max 5 until a bench damping test shows the x10 field)."""
+
+MOTION_MODE_P_BITS: int = 16
+SENSOR_JOINT_Q_LSB_V39: float = 0.38e-3
+"""Legacy sensor-model q quantum for V3.9 slots (sensor_model.SensorErrorCfg default; exact 25/65535 = 3.8148e-4, kept
+byte-identical for existing profiles)."""
+
+
+def motion_mode_p_range_rad(model: str) -> float | None:
+    """Motion-mode ``p`` half range [rad] of ``model`` (``None`` = not published, CEM)."""
+    if model not in MOTION_MODE_PROTOCOL:
+        raise KeyError(f"no motion-mode protocol recorded for motor model {model!r}")
+    return MOTION_MODE_P_RANGE_RAD_BY_PROTOCOL[MOTION_MODE_PROTOCOL[model]]
+
+
+def motion_mode_q_lsb(model: str) -> float | None:
+    """Motion-mode reply angle quantum [rad] of ``model``: V3.9 slots keep :data:`SENSOR_JOINT_Q_LSB_V39` (0.38e-3);
+    V4.4 slots 2 x 12.566 / 65535 = 3.835e-4; ``None`` where the range is unpublished (CEM)."""
+    proto = MOTION_MODE_PROTOCOL.get(model)
+    if proto == "RMD-V3.9":
+        return SENSOR_JOINT_Q_LSB_V39
+    rng = motion_mode_p_range_rad(model)
+    return None if rng is None else 2.0 * rng / float(2 ** MOTION_MODE_P_BITS - 1)
+
+
+def motion_mode_q_lsbs(map_name: str, joints: tuple[str, ...] | list[str] = MOTOR_NAMES,
+                       unknown: float | None = None) -> list[float]:
+    """Per-joint motion-mode q quantum [rad] of ``map_name`` in ``joints`` order. Slots with an unpublished range
+    (CEM) get ``unknown``; ``unknown=None`` raises instead of guessing."""
+    joint_map = JOINT_MOTOR_MAPS[map_name]
+    out: list[float] = []
+    for j in joints:
+        lsb = motion_mode_q_lsb(joint_map[j])
+        if lsb is None:
+            if unknown is None:
+                raise ValueError(f"{map_name}/{j} ({joint_map[j]}): motion-mode p range unpublished; pass unknown=")
+            lsb = float(unknown)
+        out.append(float(lsb))
+    return out
+
+
+def motion_mode_p_decode_error_rad(model: str, q_rad: float, assumed_range_rad: float = 12.5) -> float:
+    """Position error [rad] when a ``model`` reply carrying true angle ``q_rad`` is decoded with a +-``assumed_range``
+    scale (the V3.9 codec on a V4.4 motor): decoded = q x assumed/true, error = decoded - q."""
+    rng = motion_mode_p_range_rad(model)
+    if rng is None:
+        raise ValueError(f"{model}: motion-mode p range unpublished")
+    return float(q_rad) * (float(assumed_range_rad) / rng - 1.0)
+
+
 DEFAULT_KD_SIDE: str = "output"
 """Which speed the motion-mode kd field acts on (notes/13 T5). ``"output"`` = today's twin (sim damping = field kd);
 ``"motor"`` = setup-software reading (sim output damping = field kd x gear_ratio). E6/B1 picks the real value; until

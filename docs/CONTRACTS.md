@@ -736,6 +736,10 @@ needs these details to interoperate. They are additive; nothing above changes.
     clip) and `age_us = 0`. A message without the keys (pre-item-85 sender) decodes with `tau_valid = 1` and
     unknown age (fail-open, unlike IMU health) and CRC is checked over the legacy motor bytes. Neck slots carry
     the same keys. Schema string stays `dropbear_hg-v1`.
+    Motion-mode `p` is also per protocol (item 437): +-12.5 rad / 16 bit on V3.9, +-12.566 rad on V4.4 (rev. k), so
+    a V3.9-scaled decode of a V4.4 reply reads position x 0.99475 (5.3 mrad short at 1 rad); the HAL must pick the
+    scale per slot (`hw_motor_specs.motion_mode_p_range_rad`; CEM unpublished). Sim2sim quantum per slot:
+    `sensor_model.motion_mode_profile_for_map`. kd field stays 0..5 (V4.4 0-50 revision unverified, item 435).
   - *Added for item 325:* optional `motor.tau_src` (uint8[22]; neck likewise). 0 = `tau_est` is the producer's
     native torque (0x500 `t`, sim applied torque); 1 = the producer substituted `sign × iq × Kt` for a railed `t`.
     `tau_src = 1` with `tau_valid = 0` is rejected by `validate()`. Absent decodes as all 0.

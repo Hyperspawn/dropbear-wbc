@@ -53,8 +53,10 @@ class SensorErrorCfg:
     target over DBI v1 at 115200: 13.6-33 ms (5 ch) / 8.9-28 ms (torso 1 ch); never below ~7 ms (DLPF 4.8-5.9 ms +
     wire). Per episode: the age is a boot-phase constant (within-session std ~1 ms). Replace after bench S39."""
     # joint state
-    joint_q_lsb: float = 0.38e-3
-    """0x400/0x500 motion-mode reply angle quantum [rad]; the 0xA1/A2/A4 replies are 1 deg = 17.5e-3 (item 34)."""
+    joint_q_lsb: float | tuple[float, ...] = 0.38e-3
+    """0x400/0x500 motion-mode reply angle quantum [rad]; the 0xA1/A2/A4 replies are 1 deg = 17.5e-3 (item 34).
+    Scalar = every motor (RMD V3.9 +-12.5 rad / 16 bit); a per-motor tuple (MOTOR_NAMES order) comes from
+    :func:`motion_mode_profile_for_map` (V4.4 slots +-12.566 rad -> 3.835e-4, item 437)."""
     joint_dq_lsb: float = 22e-3
     joint_age_ticks: tuple[float, float] = (0.0, 0.5)
     """Encoder sample -> policy input, in policy steps (0-10 ms). notes/39: 0.6-8.1 ms with a 200 Hz MIT round,
@@ -79,6 +81,23 @@ PROFILES["center_0010"] = replace(PROFILES["motion_mode"], gyro_full_scale=math.
 """Firmware .54 as deployed: 0x92 poll, ~1.7 Hz per motor."""
 
 
+def motion_mode_profile_for_map(map_name: str, base: str = "motion_mode") -> SensorErrorCfg:
+    """``PROFILES[base]`` with a per-motor ``joint_q_lsb`` for ``map_name`` (hw_motor_specs.JOINT_MOTOR_MAPS): V3.9
+    slots keep the scalar default 0.38e-3, V4.4 slots get 2 x 12.566 / 65535 = 3.835e-4. A map with only V3.9 motors
+    returns ``PROFILES[base]`` unchanged (byte-identical). CEM slots (range unpublished, item 83) use the base value."""
+    from ..robots.hw_motor_specs import (JOINT_MOTOR_MAPS, MOTION_MODE_PROTOCOL, SENSOR_JOINT_Q_LSB_V39,
+                                         motion_mode_q_lsbs)
+
+    cfg = PROFILES[base]
+    if np.ndim(cfg.joint_q_lsb) != 0:
+        raise ValueError(f"profile {base!r} already has a per-motor joint_q_lsb")
+    if all(MOTION_MODE_PROTOCOL[m] == "RMD-V3.9" for m in JOINT_MOTOR_MAPS[map_name].values()):
+        return cfg
+    if cfg.joint_q_lsb != SENSOR_JOINT_Q_LSB_V39:
+        raise ValueError(f"profile {base!r} joint_q_lsb {cfg.joint_q_lsb} is not the motion-mode reply quantum")
+    return replace(cfg, joint_q_lsb=tuple(motion_mode_q_lsbs(map_name, unknown=SENSOR_JOINT_Q_LSB_V39)))
+
+
 def _qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     w1, x1, y1, z1 = a
     w2, x2, y2, z2 = b
@@ -97,9 +116,17 @@ def _rot(q: np.ndarray) -> np.ndarray:
                      [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
 
 
-def quantize(x: np.ndarray, lsb: float, full_scale: float = math.inf) -> np.ndarray:
+def quantize(x: np.ndarray, lsb: float | tuple[float, ...] | np.ndarray, full_scale: float = math.inf) -> np.ndarray:
+    """Clip to +-``full_scale`` and round to multiples of ``lsb``. ``lsb`` may be per element (motion-mode q quantum per
+    motor protocol, item 437); an element with lsb <= 0 passes through unquantized."""
     x = np.clip(x, -full_scale, full_scale)
-    return x if lsb <= 0 else np.round(x / lsb) * lsb
+    if np.ndim(lsb) == 0:
+        return x if lsb <= 0 else np.round(x / lsb) * lsb
+    lsb = np.asarray(lsb, float)
+    if lsb.shape != np.shape(x):
+        raise ValueError(f"per-element lsb shape {lsb.shape} != value shape {np.shape(x)}")
+    pos = lsb > 0
+    return np.where(pos, np.round(x / np.where(pos, lsb, 1.0)) * np.where(pos, lsb, 1.0), x)
 
 
 class FracDelay:
