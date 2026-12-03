@@ -729,7 +729,9 @@ needs these details to interoperate. They are additive; nothing above changes.
     (> 60 ms default) IMU. The schema string stays `dropbear_hg-v1` (additive keys); see backlog for the version bump.
   - *Added for item 85:* `motor.tau_valid` (uint8[22]) and `motor.age_us` (uint32[22]). `tau_valid = 1` when
     `tau_est` is trusted. On hardware that means the MyActuator motion-mode (0x500) `t` field was strictly inside
-    +-24 N·m (24 % of X10-S2 peak; knee `kp=500` rails at 48 mrad of error). At the rail, consumers must use
+    +-24 N·m (24 % of X10-S2 peak; knee `kp=500` rails at 48 mrad of error) on RMD protocol V3.9 motors; V4.4
+    motors (X6-60, X8-120, X10-200) scale `t` to +-'Motor Max Torque', so the rail is per slot
+    (`hw_motor_specs.motion_mode_tau_rails`, `nan` until read from the motor = never valid; item 436). At the rail, consumers must use
     `iq × Kt` from 0x9C / 0xA1 (`tau_est_with_iq_fallback`). Sim always sends `tau_valid = 1` (applied torque after
     clip) and `age_us = 0`. A message without the keys (pre-item-85 sender) decodes with `tau_valid = 1` and
     unknown age (fail-open, unlike IMU health) and CRC is checked over the legacy motor bytes. Neck slots carry

@@ -81,7 +81,9 @@ TAU_SRC_IQ_KT = 1
 TAU_SRC_VALUES = (TAU_SRC_DIRECT, TAU_SRC_IQ_KT)
 
 MOTION_MODE_TAU_RAIL_NM = 24.0
-"""MyActuator motion-mode (0x500) ``t`` / ``t_ff`` field ceiling [N*m].
+"""MyActuator motion-mode (0x500) ``t`` / ``t_ff`` field ceiling [N*m] on RMD protocol V3.9 motors only (X8 Pro, X10 1:7,
+X10-S2). V4.4 motors (X6-60, X8-120, X10-200) scale the field to +-'Motor Max Torque' instead: pass their per-slot rail
+(``robots.hw_motor_specs.motion_mode_tau_rails``, ``nan`` = unknown) to :func:`motion_mode_tau_valid` (item 436).
 
 24 % of X10-S2 peak (100), 40 % of CEM-60 peak (60), 60 % of X10 1:7 peak (40). On a knee at
 ``kp = 500``, ``kp * |err|`` alone hits the rail at :data:`MOTION_MODE_KP500_RAIL_ERR_RAD` (48 mrad).
@@ -205,14 +207,19 @@ def _from_bin(blob: bytes, dtype: np.dtype, n: int, name: str) -> np.ndarray:
 _U32 = np.dtype("<u4")
 
 
-def motion_mode_tau_valid(tau_nm: Any, rail_nm: float = MOTION_MODE_TAU_RAIL_NM) -> np.ndarray:
+def motion_mode_tau_valid(tau_nm: Any, rail_nm: Any = MOTION_MODE_TAU_RAIL_NM) -> np.ndarray:
     """Per-slot ``tau_valid`` mask: 1 where ``|tau|`` is strictly inside the 0x500 ``t`` rail.
 
     A saturated reading (``|tau| >= rail``) is not a usable torque estimate; consumers should fall back to
-    ``iq * Kt`` via :func:`tau_est_with_iq_fallback`. Returns ``uint8`` with the same shape as ``tau_nm``.
+    ``iq * Kt`` via :func:`tau_est_with_iq_fallback`. ``rail_nm`` is a scalar or a per-slot array broadcast against
+    ``tau_nm`` (mixed V3.9 / V4.4 bus, item 436); a non-finite or non-positive rail (unknown scaling) is never valid.
+    Returns ``uint8`` with the broadcast shape.
     """
     t = np.asarray(tau_nm, dtype=np.float64)
-    return (np.abs(t) < float(rail_nm)).astype(_U8, copy=False)
+    rail = np.asarray(rail_nm, dtype=np.float64)
+    known = np.isfinite(rail) & (rail > 0.0)
+    inside = np.abs(t) < np.where(known, rail, 0.0)
+    return (inside & known).astype(_U8, copy=False)
 
 
 def tau_est_with_iq_fallback(tau_est: Any, tau_valid: Any, iq_a: Any, kt_nm_per_a: Any) -> np.ndarray:

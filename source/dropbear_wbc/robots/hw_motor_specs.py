@@ -129,6 +129,64 @@ MOTOR_MODELS: dict[str, MotorModel] = {
 MOTION_MODE_LIMITS: dict[str, float] = {"kp_max": 500.0, "kd_max": 5.0}
 """RMD motion mode (PROTO_V39 p89-90) and CEM protocol V4.4 p153: kp 0..500, kd 0..5 (12-bit fields)."""
 
+MOTION_MODE_PROTOCOL: dict[str, str] = {
+    "RMD-X10-S2-V3-1:35": "RMD-V3.9",
+    "RMD-X10-V3-1:7": "RMD-V3.9",
+    "RMD-X8-Pro-V2-1:9": "RMD-V3.9",
+    "EPS-CEM-60": "CEM-V4.4",
+    "EPS-CEM-60-V2": "CEM-V4.4",
+    "EPS-CEM-60-V2-50to1": "CEM-V4.4",
+    "EPS-CEM-60-V2-P330": "CEM-V4.4",
+    "RMD-X8-P20-120-V4": "RMD-V4.4",
+    "RMD-X10-P20-200-V4.1": "RMD-V4.4",
+    "RMD-X6-P20-60-V4": "RMD-V4.4",
+}
+"""Motor model -> CAN protocol family whose motion-mode (0x400/0x500) field scaling applies (item 436).
+
+``RMD-V3.9`` (PROTO_V39 p89-90): ``t_ff`` / reply ``t`` span a fixed +-24 N*m on every model. ``RMD-V4.4`` (CAN
+protocol V4.4 260520, rev. d, PDF p161-166): ``t`` spans +-'Motor Max Torque', a per-motor value shown by the setup
+software, not tabulated in the manual. ``CEM-V4.4``: no CEM-60 motion-mode scaling published (item 83)."""
+
+MOTION_MODE_TAU_RAIL_NM_BY_PROTOCOL: dict[str, float | None] = {"RMD-V3.9": 24.0, "RMD-V4.4": None, "CEM-V4.4": None}
+"""Motion-mode torque field rail [N*m] per protocol family; ``None`` = not known until read from the motor."""
+
+
+def motion_mode_tau_rail_nm(model: str, overrides: dict[str, float] | None = None) -> float | None:
+    """Motion-mode ``t`` rail [N*m] of ``model``: an explicit per-model override (a value read from the motor's setup
+    software), else the protocol family's fixed rail, else ``None``. Never falls back to the V3.9 +-24 N*m on a V4.4 /
+    CEM motor: decoding a +-T_max field with a +-24 scale reports torque x 24/T_max (item 436)."""
+    if model not in MOTION_MODE_PROTOCOL:
+        raise KeyError(f"no motion-mode protocol recorded for motor model {model!r}")
+    if overrides and model in overrides:
+        rail = float(overrides[model])
+        if not math.isfinite(rail) or rail <= 0.0:
+            raise ValueError(f"{model}: motion-mode tau rail override must be a positive finite N*m, got {rail!r}")
+        return rail
+    return MOTION_MODE_TAU_RAIL_NM_BY_PROTOCOL[MOTION_MODE_PROTOCOL[model]]
+
+
+def motion_mode_tau_rails(map_name: str, joints: tuple[str, ...] | list[str] = MOTOR_NAMES,
+                          overrides: dict[str, float] | None = None) -> list[float]:
+    """Per-joint motion-mode ``t`` rail [N*m] of ``map_name`` in ``joints`` order; ``nan`` where the rail is unknown.
+
+    Feed the result to :func:`dropbear_wbc.sdk.types.motion_mode_tau_valid` as ``rail_nm``: a ``nan`` slot is never
+    ``tau_valid`` (fail closed), so a V4.4 motor's ``t`` is not trusted until its rail is read and passed in
+    ``overrides`` (model -> N*m)."""
+    joint_map = JOINT_MOTOR_MAPS[map_name]
+    out: list[float] = []
+    for j in joints:
+        rail = motion_mode_tau_rail_nm(joint_map[j], overrides)
+        out.append(float("nan") if rail is None else float(rail))
+    return out
+
+
+def motion_mode_tau_rail_status(map_name: str, overrides: dict[str, float] | None = None) -> dict[str, list[str]]:
+    """``{"known": [...], "unknown": [...]}`` joints of ``map_name`` by whether their motion-mode ``t`` rail is known."""
+    rails = motion_mode_tau_rails(map_name, MOTOR_NAMES, overrides)
+    return {"known": [j for j, r in zip(MOTOR_NAMES, rails) if math.isfinite(r)],
+            "unknown": [j for j, r in zip(MOTOR_NAMES, rails) if not math.isfinite(r)]}
+
+
 DEFAULT_KD_SIDE: str = "output"
 """Which speed the motion-mode kd field acts on (notes/13 T5). ``"output"`` = today's twin (sim damping = field kd);
 ``"motor"`` = setup-software reading (sim output damping = field kd x gear_ratio). E6/B1 picks the real value; until
