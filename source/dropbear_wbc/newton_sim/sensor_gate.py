@@ -9,18 +9,25 @@ from __future__ import annotations
 
 import math
 
-from dropbear_wbc.newton_sim.sensor_model import PROFILES, SensorErrorModel
+from dropbear_wbc.newton_sim.sensor_model import PROFILES, SensorErrorModel, motion_mode_profile_for_map
 
 
-def make_sensor_model(profile: str, seed: int | None = None, policy_hz: float = 50.0) -> SensorErrorModel:
+def make_sensor_model(profile: str, seed: int | None = None, policy_hz: float = 50.0,
+                      joint_map: str | None = None) -> SensorErrorModel:
     """Build a :class:`SensorErrorModel` for ``profile`` with ``tick_dt = 1/policy_hz``.
 
-    Raises ``KeyError`` if ``profile`` is unknown (callers that want argparse-style errors
+    ``joint_map`` (a ``hw_motor_specs.JOINT_MOTOR_MAPS`` key): use the per-motor motion-mode q quantum of that map
+    (:func:`~dropbear_wbc.newton_sim.sensor_model.motion_mode_profile_for_map`, MOTOR_NAMES order = LowState motor
+    order); ``None`` keeps the profile's scalar quantum. Raises ``ValueError`` if ``profile`` is not a motion-mode
+    reply profile (e.g. ``a1_reply``).
+
+    Raises ``KeyError`` if ``profile`` or ``joint_map`` is unknown (callers that want argparse-style errors
     should validate against ``sorted(PROFILES)`` first).
     """
     if policy_hz <= 0:
         raise ValueError(f"policy_hz must be > 0, got {policy_hz}")
-    return SensorErrorModel(PROFILES[profile], tick_dt=1.0 / policy_hz, seed=seed)
+    cfg = PROFILES[profile] if joint_map is None else motion_mode_profile_for_map(joint_map, base=profile)
+    return SensorErrorModel(cfg, tick_dt=1.0 / policy_hz, seed=seed)
 
 
 def policy_steps_per_bridge(bridge_dt: float, policy_hz: float) -> int:

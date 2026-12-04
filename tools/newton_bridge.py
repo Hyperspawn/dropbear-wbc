@@ -32,6 +32,7 @@ Measured-sensor sim2sim (ages at policy rate; see ``--sensor-profile``)::
         --sensor-profile motion_mode --sensor-seed 0 \
         --report logs/sdk_bridge/bridge_motion_mode.json
     # or --sensor-profile center_0010 for the Dropbear-0010 FS/LSB set
+    # add --sensor-map final_2026_11_27 for the per-motor motion-mode q quantum (V4.4 slots 3.835e-4 rad)
 """
 from __future__ import annotations
 
@@ -54,6 +55,13 @@ from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.types import LowCmd, LowState, MotorMode  # noqa: E402
 
+
+
+def bridge_sensor_model(args):
+    """The bridge's raw SensorErrorModel from parsed args (--sensor-profile/-seed/-policy-hz/-map)."""
+    from dropbear_wbc.newton_sim.sensor_gate import make_sensor_model
+    return make_sensor_model(args.sensor_profile, seed=args.sensor_seed, policy_hz=args.sensor_policy_hz,
+                             joint_map=args.sensor_map)
 
 def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -122,6 +130,13 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "the bridge advances the model once per policy step and holds measured "
                          "quat/gyro/accel/motor q/dq between those steps. Calling the model every "
                          "bridge tick (500 Hz) would shrink ages 10x (notes/39).")
+    from dropbear_wbc.robots.hw_motor_specs import JOINT_MOTOR_MAPS as _JOINT_MAPS
+    _maps = sorted(_JOINT_MAPS)
+    ap.add_argument("--sensor-map", default=None, choices=_maps, metavar="MAP",
+                    help="with --sensor-profile: per-motor motion-mode q quantum of this hw_motor_specs map "
+                         "(V3.9 slots 0.38e-3 rad, V4.4 slots 3.835e-4; LowState motor order = MOTOR_NAMES). "
+                         f"Choices: {', '.join(_maps)}. Default: the profile's scalar quantum. Motion-mode "
+                         "profiles only (motion_mode, center_0010); a1_reply/deployed_054 are refused.")
     ap.add_argument("--sensor-seed", type=int, default=None,
                     help="RNG seed for SensorErrorModel episode sampling (default: nondeterministic)")
     ap.add_argument("--sensor-policy-hz", type=float, default=50.0,
@@ -137,6 +152,14 @@ def parse_args(argv=None) -> argparse.Namespace:
         err = bridge_sensor_tick_error(args.sim_dt, args.substeps, args.sensor_policy_hz)
         if err:
             ap.error(err)
+    if args.sensor_map is not None:
+        if args.sensor_profile is None:
+            ap.error("--sensor-map requires --sensor-profile")
+        from dropbear_wbc.newton_sim.sensor_model import motion_mode_profile_for_map
+        try:
+            motion_mode_profile_for_map(args.sensor_map, base=args.sensor_profile)
+        except ValueError as e:
+            ap.error(f"--sensor-map {args.sensor_map} with --sensor-profile {args.sensor_profile}: {e}")
     return args
 
 
@@ -233,16 +256,19 @@ def main(argv=None) -> int:
         tick_dt = cfg.tick_dt
         sensor_model = None
         if args.sensor_profile is not None:
-            from dropbear_wbc.newton_sim.sensor_gate import PolicyGatedSensorModel, make_sensor_model, policy_steps_per_bridge
-            raw = make_sensor_model(args.sensor_profile, seed=args.sensor_seed, policy_hz=args.sensor_policy_hz)
+            from dropbear_wbc.newton_sim.sensor_gate import PolicyGatedSensorModel, policy_steps_per_bridge
+            raw = bridge_sensor_model(args)
             spp = policy_steps_per_bridge(tick_dt, args.sensor_policy_hz)
             sensor_model = PolicyGatedSensorModel(raw, spp)
             report["sensor_profile"] = args.sensor_profile
             report["sensor_seed"] = args.sensor_seed
+            report["sensor_map"] = args.sensor_map
+            report["sensor_joint_q_lsb"] = (list(raw.cfg.joint_q_lsb) if isinstance(raw.cfg.joint_q_lsb, tuple)
+                                            else float(raw.cfg.joint_q_lsb))
             report["sensor_policy_hz"] = args.sensor_policy_hz
             report["sensor_steps_per_policy"] = spp
             report["sensor_episode"] = {"imu_lag": raw.ep.imu_lag, "joint_lag": raw.ep.joint_lag}
-            print(f"[bridge] sensor-profile={args.sensor_profile} seed={args.sensor_seed} "
+            print(f"[bridge] sensor-profile={args.sensor_profile} sensor-map={args.sensor_map} seed={args.sensor_seed} "
                   f"policy_hz={args.sensor_policy_hz} steps/policy={spp} "
                   f"imu_lag={raw.ep.imu_lag:.3f} joint_lag={raw.ep.joint_lag:.3f} policy-ticks", flush=True)
         asm = LowStateAssembler(tick_dt, publish_sim=not args.no_sim_block, body_names=bodies,
