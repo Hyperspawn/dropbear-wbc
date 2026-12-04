@@ -187,6 +187,71 @@ def motion_mode_tau_rail_status(map_name: str, overrides: dict[str, float] | Non
             "unknown": [j for j, r in zip(MOTOR_NAMES, rails) if not math.isfinite(r)]}
 
 
+MOTOR_KT_NM_PER_A: dict[str, float | None] = {
+    "RMD-X10-S2-V3-1:35": 7.46,
+    "RMD-X10-V3-1:7": 2.31,
+    "RMD-X8-Pro-V2-1:9": 2.6,
+    "EPS-CEM-60": None,
+    "EPS-CEM-60-V2": None,
+    "EPS-CEM-60-V2-50to1": None,
+    "EPS-CEM-60-V2-P330": None,
+    "RMD-X8-P20-120-V4": 2.4,
+    "RMD-X10-P20-200-V4.1": None,
+    "RMD-X6-P20-60-V4": 2.1,
+}
+"""Output-side torque constant [N*m/A] per motor model for the ``iq * Kt`` torque fallback (item 440); ``None`` = no
+published value (CEM-60: no sheet; X10-200 V4.1: absent from the X Series-V4 manual 261029 and myactuator-can).
+
+Unconfirmed until bench E2. Sources (MOTOR_KT_SOURCE) use two definitions: V4 = vendor "Module Torque Constant" per
+A(rms) phase current (X Series-V4 manual 261029: X6-60 2.1, X8-120 2.4; rated/rated-current 20/9.5 = 2.11, 43/17.6 =
+2.44); V3 = rated torque / rated current (myactuator_rmd actuator_constants.hpp, Actuators1.csv: X10-S2 50/6.7 = 7.46,
+X10 1:7 15/6.5 = 2.31, X8 Pro V2 13/5 = 2.6). The 0x9C / 0xA1 ``iq`` field is the q-axis current; if the drive uses an
+amplitude-invariant transform, iq is the PEAK phase current and Kt per iq is Kt_rms / sqrt(2) (x0.707). The twin's
+0.32 N*m/A motor-side x 35 = 11.2 for the X10-S2 (notes/324) is not used. Pass bench values as ``overrides``."""
+
+MOTOR_KT_SOURCE: dict[str, str] = {
+    "RMD-X10-S2-V3-1:35": "V3 rated 50 N*m / 6.7 A (actuator_constants.hpp X10S2V3, Actuators1.csv)",
+    "RMD-X10-V3-1:7": "V3 rated 15 N*m / 6.5 A (actuator_constants.hpp X10_40, Actuators1.csv)",
+    "RMD-X8-Pro-V2-1:9": "V3 rated 13 N*m / 5 A, manufacturer 2.6 (actuator_constants.hpp X8ProV2)",
+    "RMD-X8-P20-120-V4": "V4 module torque constant per A(rms) (X Series-V4 manual 261029)",
+    "RMD-X6-P20-60-V4": "V4 module torque constant per A(rms) (X Series-V4 manual 261029)",
+}
+"""Where each known :data:`MOTOR_KT_NM_PER_A` value comes from (models with ``None`` have no entry)."""
+
+
+def motor_kt_nm_per_a(model: str, overrides: dict[str, float] | None = None) -> float | None:
+    """Output-side Kt [N*m/A] of ``model``: an explicit per-model override (bench E2), else the catalog value, else
+    ``None``. Never borrows another model's Kt."""
+    if model not in MOTOR_KT_NM_PER_A:
+        raise KeyError(f"no torque constant entry for motor model {model!r}")
+    if overrides and model in overrides:
+        kt = float(overrides[model])
+        if not math.isfinite(kt) or kt <= 0.0:
+            raise ValueError(f"{model}: Kt override must be a positive finite N*m/A, got {kt!r}")
+        return kt
+    return MOTOR_KT_NM_PER_A[model]
+
+
+def motor_kts(map_name: str, joints: tuple[str, ...] | list[str] = MOTOR_NAMES,
+              overrides: dict[str, float] | None = None) -> list[float]:
+    """Per-joint output Kt [N*m/A] of ``map_name`` in ``joints`` order; ``nan`` where unknown.
+
+    Feed to :func:`dropbear_wbc.sdk.types.tau_est_with_iq_fallback` as ``kt_nm_per_a``: a railed slot with unknown
+    Kt comes out ``nan`` (fail closed) instead of a torque scaled by another model's constant."""
+    joint_map = JOINT_MOTOR_MAPS[map_name]
+    out: list[float] = []
+    for j in joints:
+        kt = motor_kt_nm_per_a(joint_map[j], overrides)
+        out.append(float("nan") if kt is None else float(kt))
+    return out
+
+
+def motor_kt_status(map_name: str, overrides: dict[str, float] | None = None) -> dict[str, list[str]]:
+    """``{"known": [...], "unknown": [...]}`` joints of ``map_name`` by whether their Kt is known."""
+    kts = motor_kts(map_name, MOTOR_NAMES, overrides)
+    return {"known": [j for j, k in zip(MOTOR_NAMES, kts) if math.isfinite(k)],
+            "unknown": [j for j, k in zip(MOTOR_NAMES, kts) if not math.isfinite(k)]}
+
 MOTION_MODE_P_RANGE_RAD_BY_PROTOCOL: dict[str, float | None] = {"RMD-V3.9": 12.5, "RMD-V4.4": 12.566, "CEM-V4.4": None}
 """Motion-mode ``p_des`` / reply ``p`` half range [rad] per protocol family (16-bit field over +-range; item 437).
 

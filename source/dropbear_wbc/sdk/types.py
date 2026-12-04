@@ -227,7 +227,9 @@ def tau_est_with_iq_fallback(tau_est: Any, tau_valid: Any, iq_a: Any, kt_nm_per_
 
     Hardware producers put the 0x500 ``t`` field in ``tau_est`` and clear ``tau_valid`` at the +-24 N*m rail;
     ``iq`` comes from 0x9C / 0xA1 (0.01 A/LSB) and ``Kt`` from the datasheet / bench. Sim leaves ``tau_valid`` at 1
-    and never needs the fallback. Output is float32, broadcast against the inputs.
+    and never needs the fallback. ``kt_nm_per_a`` is a scalar or a per-slot array
+    (:func:`dropbear_wbc.robots.hw_motor_specs.motor_kts`, item 440); a ``nan`` Kt (unknown model) gives ``nan`` on
+    railed slots, never a torque. Output is float32, broadcast against the inputs.
     """
     tau = np.asarray(tau_est, dtype=np.float64)
     valid = np.asarray(tau_valid, dtype=np.uint8)
