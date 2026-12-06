@@ -252,6 +252,52 @@ def motor_kt_status(map_name: str, overrides: dict[str, float] | None = None) ->
     return {"known": [j for j, k in zip(MOTOR_NAMES, kts) if math.isfinite(k)],
             "unknown": [j for j, k in zip(MOTOR_NAMES, kts) if not math.isfinite(k)]}
 
+IQ_BASES: tuple[str, ...] = ("rms", "peak")
+"""What the drive's 0x9C / 0xA1 ``iq`` field measures (item 447). ``rms``: iq = phase current A(rms), table Kt used as is.
+``peak``: amplitude-invariant transform, iq = peak phase current, Kt per iq = table Kt / sqrt(2). Unsettled until bench
+E2 (notes/440); bench-measured ``overrides`` are per iq already and are never rescaled."""
+
+
+def _iq_kt_entries(map_name: str, overrides: dict[str, float] | None, iq_basis: str) -> list[dict]:
+    if iq_basis not in IQ_BASES:
+        raise ValueError(f"iq_basis must be one of {IQ_BASES}, got {iq_basis!r}")
+    joint_map = JOINT_MOTOR_MAPS[map_name]
+    scale = 1.0 if iq_basis == "rms" else 1.0 / math.sqrt(2.0)
+    out = []
+    for slot, joint in enumerate(MOTOR_NAMES):
+        model = joint_map[joint]
+        table = motor_kt_nm_per_a(model)
+        if overrides and model in overrides:
+            kt, source = motor_kt_nm_per_a(model, overrides), "override"
+        elif table is None:
+            kt, source = None, "unknown"
+        else:
+            kt, source = float(table) * scale, "table"
+        out.append({"slot": slot, "joint": joint, "model": model, "kt_nm_per_a": kt,
+                    "kt_table_nm_per_a": table, "source": source})
+    return out
+
+
+def iq_kt_by_slot(map_name: str, overrides: dict[str, float] | None = None, iq_basis: str = "rms") -> dict[int, float]:
+    """``{slot: Kt per iq [N*m/A]}`` for the HAL's iq*Kt fallback (box HAL ``HalCfg.iq_kt``, notes/324), derived from the
+    deploy map instead of a hand dict. Slots are :data:`MOTOR_NAMES` indices. Unknown-Kt slots are OMITTED, so the HAL
+    never polls them and a railed reply stays tau_valid=0 (fail closed). ``overrides`` {model: Kt per iq} from bench E2
+    win and are not rescaled; table values are divided by sqrt(2) when ``iq_basis="peak"`` (:data:`IQ_BASES`)."""
+    return {e["slot"]: e["kt_nm_per_a"] for e in _iq_kt_entries(map_name, overrides, iq_basis)
+            if e["kt_nm_per_a"] is not None}
+
+
+def iq_kt_run_info(map_name: str, overrides: dict[str, float] | None = None, iq_basis: str = "rms") -> dict:
+    """JSON-safe run-meta record of where every slot's iq Kt came from (map, basis, per-slot model/Kt/source), so a
+    logged iq*Kt torque can be re-scaled after bench E2 settles the basis. ``bench_confirmed`` is True only when every
+    slot with a usable Kt took it from ``overrides``."""
+    entries = _iq_kt_entries(map_name, overrides, iq_basis)
+    used = [e for e in entries if e["kt_nm_per_a"] is not None]
+    return {"map": map_name, "iq_basis": iq_basis, "overrides": dict(sorted((overrides or {}).items())),
+            "bench_confirmed": bool(used) and all(e["source"] == "override" for e in used),
+            "unknown": [e["joint"] for e in entries if e["kt_nm_per_a"] is None], "slots": entries}
+
+
 MOTION_MODE_P_RANGE_RAD_BY_PROTOCOL: dict[str, float | None] = {"RMD-V3.9": 12.5, "RMD-V4.4": 12.566, "CEM-V4.4": None}
 """Motion-mode ``p_des`` / reply ``p`` half range [rad] per protocol family (16-bit field over +-range; item 437).
 
