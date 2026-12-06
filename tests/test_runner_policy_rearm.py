@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import threading
-import time
 from pathlib import Path
 
 import numpy as np
@@ -50,7 +48,7 @@ def _load(name, path):
 def run_policy_rearm(work: Path, sc: dict, nonce: int = 11):
     """Run tools/policy_runner.py main() in policy mode with a scripted trip/disarm/arm/re-arm.
 
-    Returns (rc, summary, steps, robot_events) with robot_events = {name: runner-independent robot tick}.
+    Returns (rc, summary, steps, robot_events) with robot_events = {name: robot tick} (lockstep: the gate tick).
     """
     lb = _load("test_runner_loopback", ROOT / "tests" / "test_runner_loopback.py")
     work.mkdir(parents=True, exist_ok=True)
@@ -60,33 +58,26 @@ def run_policy_rearm(work: Path, sc: dict, nonce: int = 11):
     rf.unlink(missing_ok=True)
     events: dict[str, int] = {}
 
-    class Robot(lb.FakeRobot):
-        def run(self):
-            def script():
-                def wait(tick):
-                    while self.running and self.ticks < tick:
-                        time.sleep(0.0005)
-                    events.setdefault(f"tick_{tick}", self.ticks)
-                if sc["trip"] is None:
-                    return
-                wait(sc["trip"])
-                self.echo_mode = False
-                m = np.ones(N, np.uint8); m[3] = 0
-                self.mode = m                                   # left knee stops -> L4 trip, latched PASSIVE
-                events["trip"] = self.ticks
-                wait(sc["disarm"])
-                self.mode = np.zeros(N, np.uint8)               # HAL disarm (every gated motor off)
-                events["disarm"] = self.ticks
-                wait(sc["arm"])
-                self.mode = np.ones(N, np.uint8)                # HAL arm(nonce)
-                events["arm"] = self.ticks
-                wait(sc["rearm"])
-                rf.write_text(f"{nonce}\n")                     # operator re-arm request
-                events["rearm"] = self.ticks
-            threading.Thread(target=script, daemon=True).start()
-            super().run()
+    def script(robot):
+        # Lockstep, gated fake robot (item 449, 0137 pattern): free-running, the robot ticked ~3.4x real time and this
+        # thread raced the runner's tick-counted phases (trip before the motion end, disarm seen for a step before the
+        # arm, re-arm early enough for >= 10 Hold steps); a +0.3 s late thread failed every scenario.
+        robot.at(sc["trip"])
+        robot.echo_mode = False
+        m = np.ones(N, np.uint8); m[3] = 0
+        robot.mode = m                                  # left knee stops -> L4 trip, latched PASSIVE
+        events["trip"] = robot.ticks
+        robot.at(sc["disarm"])
+        robot.mode = np.zeros(N, np.uint8)              # HAL disarm (every gated motor off)
+        events["disarm"] = robot.ticks
+        robot.at(sc["arm"])
+        robot.mode = np.ones(N, np.uint8)               # HAL arm(nonce)
+        events["arm"] = robot.ticks
+        robot.at(sc["rearm"])
+        rf.write_text(f"{nonce}\n")                     # operator re-arm request
+        events["rearm"] = robot.ticks
 
-    robot = Robot()
+    robot = lb.FakeRobot(lockstep=True, script=None if sc["trip"] is None else script)
     ep = robot.start_bound()
     sp, lp = work / "summary.json", work / "steps.jsonl"
     try:
@@ -95,11 +86,13 @@ def run_policy_rearm(work: Path, sc: dict, nonce: int = 11):
                           "--duration", str(sc["duration"]), "--passive-s", str(sc["passive_s"]),
                           "--move-s", str(sc["move_s"]), "--hold-s", str(sc["hold_s"]),
                           "--cmd-port", str(ep.cmd_port), "--state-port", str(ep.state_port),
-                          "--connect-timeout-s", "20", "--summary", str(sp), "--log", str(lp),
+                          "--connect-timeout-s", "20", "--tick-stall-s", "60", "--summary", str(sp), "--log", str(lp),
                           "--rearm-file", str(rf)])
     finally:
         robot.running = False
         robot.join(timeout=5)
+    want = [] if sc["trip"] is None else [sc[k] for k in ("trip", "disarm", "arm", "rearm")]
+    assert robot.error is None and robot.stages == want, (robot.error, robot.stages)
     summary = json.loads(sp.read_text(encoding="utf-8"))
     steps = [json.loads(line) for line in lp.read_text(encoding="utf-8").splitlines()]
     return rc, summary, steps, events

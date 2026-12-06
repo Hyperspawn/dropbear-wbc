@@ -175,29 +175,25 @@ def _load(name):
 def test_runner_trips_when_fake_robot_drops_a_motor(tmp_path):
     lb = _load("test_runner_loopback")
 
-    class DroppingRobot(lb.FakeRobot):
-        def run(self):
-            import threading, time as _t
+    def drop_knee(robot):
+        # Lockstep, gated (item 449): free-running, the tick-400 drop left 200 ticks (~110 ms wall at ~1700 ticks/s)
+        # before the runner's tick-600 end, and a dropper thread woken late missed the 2-step trip window.
+        robot.at(400)
+        robot.echo_mode = False
+        robot.mode = robot.mode.copy(); robot.mode[3] = 0
 
-            def dropper():
-                while self.running and self.ticks < 400:
-                    _t.sleep(0.001)
-                self.echo_mode = False
-                self.mode = self.mode.copy(); self.mode[3] = 0
-            threading.Thread(target=dropper, daemon=True).start()
-            super().run()
-
-    robot = DroppingRobot()
+    robot = lb.FakeRobot(lockstep=True, script=drop_knee)
     ep = robot.start_bound()
     try:
         runner = lb._load_runner()
         sp = tmp_path / "summary.json"
         rc = runner.main(["--mode", "hold", "--duration", "1.2", "--passive-s", "0.05", "--move-s", "0.15",
                           "--cmd-port", str(ep.cmd_port), "--state-port", str(ep.state_port),
-                          "--connect-timeout-s", "20", "--summary", str(sp)])
+                          "--connect-timeout-s", "20", "--tick-stall-s", "60", "--summary", str(sp)])
     finally:
         robot.running = False
         robot.join(timeout=5)
+    assert robot.error is None and robot.stages == [400], (robot.error, robot.stages)
     s = json.loads(sp.read_text(encoding="utf-8"))
     assert s["status"] == "tripped", s.get("error")
     assert rc == 1

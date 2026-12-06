@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -28,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class FakeRobot(BindFirstRobot):
     def __init__(self, endpoints: Endpoints | None = None, *, echo_mode: bool = True, tick_offset: int = 0,
                  freeze_after: int | None = None, restart_after: int | None = None,
-                 tau_valid: np.ndarray | None = None, age_us: np.ndarray | None = None):
+                 tau_valid: np.ndarray | None = None, age_us: np.ndarray | None = None,
+                 lockstep: bool = False, script=None):
         super().__init__(endpoints)
         self.q = np.zeros(22)
         self.q_des = None
@@ -42,8 +44,59 @@ class FakeRobot(BindFirstRobot):
         self.last_kp = None
         self.tau_valid = tau_valid  # item 322: per-slot motor health to publish (None = fixture default)
         self.age_us = age_us
+        # Item 449 (0137 pattern from item 448): opt-in lockstep, gated ticks. The free-running loop ticks as fast as
+        # it can (~3.4x real time on the box, more on a fast host), so a script thread keyed on fake ticks raced the
+        # runner, whose --duration and FSM phases are counted in those same ticks: a script thread woken ~70 ms late
+        # acted after the runner had passed the phase or finished. lockstep=True: every runner command buys one runner
+        # step of ticks (credit capped at one step, so keepalives do not accumulate) and the tick never passes
+        # ``gate``; ``script(robot)`` runs in its own thread from run(), starts with the gate shut at tick 0 and moves
+        # it with ``at(tick)``. Each scripted change is then seen by the runner at the same sim tick on any host.
+        # freeze_after/restart_after are free-running only.
+        self.lockstep = lockstep
+        self.script = script
+        self.gate = 0 if script is not None else None  # lockstep: ticks stop here until at() moves it (None: free)
+        self.credit = 0
+        self.stages = []    # gates the script reached, for failure messages
+        self.error = None   # script exception (repr), checked by the test
+
+    STEP = 10  # lockstep ticks per runner step: 0.02 s policy step / 2 ms fixture tick
+
+    def at(self, tick: int, timeout_s: float = 20.0) -> None:
+        """Script side (lockstep): open the gate up to ``tick`` and block until the robot stands there."""
+        self.gate = tick
+        give_up = time.monotonic() + timeout_s
+        while self.running and self.ticks < tick:
+            if time.monotonic() > give_up:
+                raise TimeoutError(f"fake robot stuck at tick {self.ticks} < {tick}")
+            time.sleep(0.001)
+        self.stages.append(tick)
+
+    def _run_script(self):
+        try:
+            self.script(self)
+        except BaseException as e:  # noqa: BLE001 - reported by the test thread through robot.error
+            self.error = repr(e)
+        finally:
+            self.gate = None
+
+    def _advance(self):
+        if self.lockstep:
+            gate = self.gate
+            n = self.credit if gate is None else min(self.credit, max(0, gate - self.ticks))
+            for _ in range(n):
+                self.q += 0.05 * (self.q_des - self.q)
+            self.ticks += n
+            self.credit -= n
+            return
+        self.q += 0.05 * (self.q_des - self.q)
+        if self.freeze_after is None or self.ticks < self.freeze_after:
+            self.ticks += 1
+        if self.restart_after is not None and self.ticks >= self.restart_after:
+            self.ticks, self.restart_after = 0, None
 
     def run(self):
+        if self.script is not None:
+            threading.Thread(target=self._run_script, daemon=True).start()
         channels = self.bind()
         if channels is None:
             return
@@ -55,14 +108,11 @@ class FakeRobot(BindFirstRobot):
                     self.q_des = cmd.motor.q.astype(float)
                     self.last_kp = np.asarray(cmd.motor.kp, dtype=float).copy()
                     self.cmds += 1
+                    self.credit = self.STEP
                     if self.echo_mode:
                         self.mode = np.asarray(cmd.motor.mode, dtype=np.uint8).copy()
                 if self.q_des is not None:  # paused until the first command, like the bridge
-                    self.q += 0.05 * (self.q_des - self.q)
-                    if self.freeze_after is None or self.ticks < self.freeze_after:
-                        self.ticks += 1
-                    if self.restart_after is not None and self.ticks >= self.restart_after:
-                        self.ticks, self.restart_after = 0, None
+                    self._advance()
                 st = fx.low_state((self.ticks + self.tick_offset) & 0xFFFFFFFF, self.q)
                 st.motor.mode[:] = self.mode
                 if self.tau_valid is not None:
@@ -111,7 +161,7 @@ def test_runner_policy_mode_over_zmq(tmp_path):
     assert len(policy_steps) >= 20 and all(len(s["action"]) == 22 for s in policy_steps)
     # Sim clock: one step per 10 ticks (0.02 s / 0.002 s), never fewer.
     assert summary["ticks_per_step"]["expected"] == 10 and summary["ticks_per_step"]["mean"] >= 10
-    assert robot.cmds >= len(steps)
+    assert robot.cmds >= len(steps) - 1  # the last command can still be in flight when the robot is stopped (item 449)
 
 
 def test_runner_fails_when_motor_mode_never_enable(tmp_path):
@@ -178,6 +228,12 @@ def test_runner_sim_clock_survives_the_uint32_tick_wrap(tmp_path):
     assert summary["ticks_per_step"]["mean"] >= 10 and summary["steps"] >= 25
 
 
+# Hang guard for the stall tests, not a latency spec (item 449): wall includes runner start-up and teardown, which
+# took 13 s under 64 busy procs on the 8-core box (the abort itself fires 0.5 s after the restart). A hung keepalive
+# loop would run to --duration (8 s sim) only if the tick advanced, otherwise forever, so any finite bound catches it.
+HANG_GUARD_S = 60
+
+
 def _run_stalled(tmp_path, robot, stall_s, duration=2.0):
     t0 = time.perf_counter()
     ep = robot.start_bound()
@@ -201,7 +257,7 @@ def test_runner_sim_clock_aborts_on_frozen_tick(tmp_path):
     rc, summary, wall = _run_stalled(tmp_path, robot, 0.5)
     assert rc != 0
     assert "TickStallError" in summary["error"] and "frozen at tick" in summary["error"]
-    assert wall < 10
+    assert wall < HANG_GUARD_S
     assert summary["abort_damping_sent"] is True
     assert robot.last_kp is not None and float(np.abs(robot.last_kp).max()) == 0.0  # damping was the last command
 
@@ -212,4 +268,4 @@ def test_runner_sim_clock_aborts_on_producer_restart(tmp_path):
     rc, summary, wall = _run_stalled(tmp_path, FakeRobot(restart_after=3000), 0.5, duration=8.0)
     assert rc != 0
     assert "TickStallError" in summary["error"] and "producer restart" in summary["error"]
-    assert wall < 10
+    assert wall < HANG_GUARD_S

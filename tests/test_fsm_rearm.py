@@ -8,8 +8,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import math
-import threading
-import time
 from pathlib import Path
 
 import numpy as np
@@ -204,90 +202,34 @@ def test_runner_rearm_file(tmp_path):
     rf = tmp_path / "rearm"
     rf.write_text("99\n")  # present at start-up: dropped unused
 
-    class RearmRobot(lb.FakeRobot):
-        """Lockstep fake robot (item 448). The plain FakeRobot ticks as fast as it can (~5x real time here), so the
-        script thread, which keys on fake ticks, raced the runner, which ends at sim tick 1200: CI run 47340108836
-        lost the tick-850 re-arm when the script thread woke ~70 ms late. Here every runner command buys one runner
-        step of ticks (credit capped at one step) and the tick never passes the script's gate, so each stage is seen
-        by the runner at the same sim time on any host, however slow or descheduled the threads are."""
+    def script(robot):
+        """Operator/HAL script on the lockstep fake robot (items 448/449): the plain FakeRobot ticks as fast as it
+        can, so a script keyed on its ticks raced the runner, which ends at sim tick 1200 (CI run 47340108836 lost
+        the tick-850 re-arm when this thread woke ~70 ms late). Gated, each stage is seen at the same sim time."""
+        robot.at(400)
+        robot.echo_mode = False
+        m = np.ones(N, np.uint8); m[3] = 0
+        robot.mode = m                                # knee stops -> FSM trip
+        robot.at(550)
+        rf.write_text("7")                            # incomplete (no newline): not a request yet
+        robot.at(580)
+        rf.write_text("7\n")                          # too early: not disarmed
+        robot.at(650)                                 # 7 runner steps later
+        assert not rf.exists(), "runner never took the early request"
+        robot.mode = np.zeros(N, np.uint8)            # HAL disarm
+        robot.at(800)
+        robot.mode = np.ones(N, np.uint8)             # HAL arm(7)
+        robot.at(850)
+        rf.write_text("0x7\n")                        # same nonce, first accepted use
 
-        STEP = 10  # ticks per runner step: 0.02 s / 2 ms tick
-
-        def __init__(self):
-            super().__init__()
-            self.gate = 0       # the tick stops here until the script moves it (None: free)
-            self.credit = 0
-            self.stages = []    # gates the script finished, for the failure message
-            self.error = None
-
-        def run(self):
-            threading.Thread(target=self.script, daemon=True).start()
-            channels = self.bind()
-            if channels is None:
-                return
-            pub, sub = channels
-            try:
-                while self.running:
-                    cmd = sub.Read(timeout=0.0)
-                    if cmd is not None:
-                        self.q_des = cmd.motor.q.astype(float)
-                        self.cmds += 1
-                        self.credit = self.STEP
-                        if self.echo_mode:
-                            self.mode = np.asarray(cmd.motor.mode, dtype=np.uint8).copy()
-                    gate = self.gate
-                    n = self.credit if gate is None else min(self.credit, max(0, gate - self.ticks))
-                    for _ in range(n):
-                        self.q += 0.05 * (self.q_des - self.q)
-                    self.ticks += n
-                    self.credit -= n
-                    st = fx.low_state(self.ticks & 0xFFFFFFFF, self.q)
-                    st.motor.mode[:] = self.mode
-                    pub.Write(st)
-                    time.sleep(0.0002)
-            finally:
-                pub.Close()
-                sub.Close()
-
-        def script(self):
-            def at(tick):  # open the gate up to tick and wait until the robot stands there
-                self.gate = tick
-                give_up = time.monotonic() + 20.0
-                while self.running and self.ticks < tick:
-                    if time.monotonic() > give_up:
-                        raise TimeoutError(f"robot stuck at tick {self.ticks} < {tick}")
-                    time.sleep(0.001)
-                self.stages.append(tick)
-
-            try:
-                at(400)
-                self.echo_mode = False
-                m = np.ones(N, np.uint8); m[3] = 0
-                self.mode = m                                # knee stops -> FSM trip
-                at(550)
-                rf.write_text("7")                           # incomplete (no newline): not a request yet
-                at(580)
-                rf.write_text("7\n")                         # too early: not disarmed
-                at(650)                                      # 7 runner steps later
-                assert not rf.exists(), "runner never took the early request"
-                self.mode = np.zeros(N, np.uint8)            # HAL disarm
-                at(800)
-                self.mode = np.ones(N, np.uint8)             # HAL arm(7)
-                at(850)
-                rf.write_text("0x7\n")                       # same nonce, first accepted use
-            except BaseException as e:  # noqa: BLE001 - reported by the test thread
-                self.error = repr(e)
-            finally:
-                self.gate = None
-
-    robot = RearmRobot()
+    robot = lb.FakeRobot(lockstep=True, script=script)
     ep = robot.start_bound()
     try:
         runner = lb._load_runner()
         sp = tmp_path / "summary.json"
         rc = runner.main(["--mode", "hold", "--duration", "2.4", "--passive-s", "0.05", "--move-s", "0.15",
                           "--cmd-port", str(ep.cmd_port), "--state-port", str(ep.state_port),
-                          "--connect-timeout-s", "20", "--summary", str(sp), "--rearm-file", str(rf)])
+                          "--connect-timeout-s", "20", "--tick-stall-s", "60", "--summary", str(sp), "--rearm-file", str(rf)])
     finally:
         robot.running = False
         robot.join(timeout=5)
