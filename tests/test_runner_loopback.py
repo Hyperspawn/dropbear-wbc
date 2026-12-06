@@ -138,7 +138,7 @@ def test_runner_policy_mode_over_zmq(tmp_path):
     pytest.importorskip("onnxruntime")
     fx.write_beyondmimic_onnx(tmp_path / "policy.onnx", obs_dim=sum(t["dim"] for t in fx.OBS_TERMS_FULL))
     fx.write_sidecar(tmp_path / "policy.json", "policy.onnx", terms=fx.OBS_TERMS_FULL)
-    robot = FakeRobot()
+    robot = FakeRobot(lockstep=True)  # item 450: 10 ticks/step, so the step-count bounds below hold on any host
     ep = robot.start_bound()
     try:
         runner = _load_runner()
@@ -211,7 +211,9 @@ def test_runner_hold_mode_passes_with_enable_echo(tmp_path):
 def test_runner_sim_clock_survives_the_uint32_tick_wrap(tmp_path):
     """Item 258: started 150 ticks before the uint32 wrap, the sim-clock scheduler compared raw ticks
     (``st.tick >= last_tick + decim``) and spun in its keepalive loop forever after the wrap."""
-    robot = FakeRobot(echo_mode=True, tick_offset=(1 << 32) - 150)
+    # Item 450: lockstep. Free-running, the fake robot outran the runner under load (12.6-13.5 ticks/step at 16 busy
+    # procs), so the 0.6 s (300-tick) run ended after 22-24 steps and failed steps >= 25 (7/60 on the box).
+    robot = FakeRobot(echo_mode=True, tick_offset=(1 << 32) - 150, lockstep=True)
     ep = robot.start_bound()
     try:
         runner = _load_runner()
