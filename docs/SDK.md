@@ -244,8 +244,11 @@ clears the latch and enters MOVE_TO_DEFAULT -> HOLD, never POLICY. It is refused
 controller), `not_disarmed`, `not_rearmed`, or a trip cause still present (`imu_*`, `motor_tau_*`, `state_*`,
 `bad_orientation`). Runner: `--rearm-file PATH`; `echo NONCE > PATH` (one newline-terminated nonce, decimal or 0x hex)
 is one request, consumed (deleted) by the runner; a request present at start-up is dropped unused. After a re-arm the runner stays in HOLD; the summary keeps
-`status: tripped` and lists `motor_mode_gate.trips` / `motor_mode_gate.rearms`. The FSM cannot check that its nonce is
-the one the HAL armed with: LowState carries no arm nonce yet.
+`status: tripped` and lists `motor_mode_gate.trips` / `motor_mode_gate.rearms`. *Item 413:* when LowState carries
+`arm{nonce, armed}` (CONTRACTS 6.1), the request also needs `arm.armed == 1` (`not_rearmed`), `arm.nonce == NONCE`
+(`nonce_mismatch`) and a nonce other than the one armed at the trip (`nonce_stale`); each `rearms` entry records
+`wire_nonce` / `wire_armed` and each trip its `arm_nonce`. A producer without `arm` (Newton bridge today) keeps the
+mode 0 -> 1 inference; `--rearm-require-arm-nonce` (`fsm.rearm_require_arm_nonce`) refuses that (`arm_nonce_unknown`).
 
 ### 6.2 Clocks, rates and logs
 

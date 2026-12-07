@@ -636,6 +636,43 @@ class SimState:
 # --------------------------------------------------------------------------------------
 
 
+@dataclass
+class ArmState:
+    """Robot-side arm status in ``LowState.arm`` (item 413).
+
+    Attributes:
+        nonce: uint32 nonce the HAL accepted in its last ``arm(nonce)`` (0 = never armed since start).
+        armed: 1 while that arm holds; 0 after ``disarm()``, a latched group fault or before the first arm.
+
+    Optional on the wire (``"arm": {"nonce", "armed"}``); a pre-413 sender omits it and decodes as ``None``.
+    CRC: ``<IB nonce armed`` appended after every other canonical block when present.
+    """
+
+    nonce: int = 0
+    armed: int = 0
+
+    def validate(self) -> None:
+        if isinstance(self.nonce, bool) or not (isinstance(self.nonce, (int, np.integer))
+                                                and 0 <= int(self.nonce) <= 0xFFFFFFFF):
+            raise ValueError(f"arm.nonce {self.nonce!r} is not a uint32")
+        if int(self.armed) not in (0, 1):
+            raise ValueError(f"arm.armed {self.armed!r} not in (0, 1)")
+
+    def to_wire(self) -> dict[str, int]:
+        return {"nonce": int(self.nonce), "armed": int(self.armed)}
+
+    @classmethod
+    def from_wire(cls, d: Any) -> "ArmState":
+        if not isinstance(d, dict) or "nonce" not in d or "armed" not in d:
+            raise ValueError(f"arm: expected map with nonce and armed, got {d!r}")
+        a = cls(nonce=int(d["nonce"]), armed=int(d["armed"]))
+        a.validate()
+        return a
+
+    def _canonical(self) -> bytes:
+        return struct.pack("<IB", int(self.nonce), int(self.armed))
+
+
 def _header(tick: int, stamp_ns: int) -> bytes:
     return struct.pack("<Iq", int(tick) & 0xFFFFFFFF, int(stamp_ns))
 
@@ -727,6 +764,7 @@ class LowState:
         motor: 22 body-motor states in motor-contract order.
         neck: optional 6 neck lead-screw states.
         sim: optional privileged simulation ground truth (never on hardware).
+        arm: optional robot-side arm status (:class:`ArmState`, item 413); ``None`` = producer does not report it.
         crc: CRC32 filled by :meth:`to_bytes` and checked by :meth:`from_bytes`.
     """
 
@@ -736,6 +774,7 @@ class LowState:
     motor: MotorStateBlock = field(default_factory=lambda: MotorStateBlock.zeros(NUM_MOTORS))
     neck: MotorStateBlock | None = None
     sim: SimState | None = None
+    arm: ArmState | None = None
     crc: int = 0
 
     @property
@@ -753,6 +792,8 @@ class LowState:
         self.motor.validate(NUM_MOTORS, "motor")
         if self.neck is not None:
             self.neck.validate(NUM_NECK, "neck")
+        if self.arm is not None:
+            self.arm.validate()
 
     def _canonical(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
                    neck_src: bool = True) -> bytes:
@@ -762,6 +803,8 @@ class LowState:
             parts.append(self.neck._canonical(motor_health, neck_src))
         if self.sim is not None:
             parts.append(self.sim._canonical())
+        if self.arm is not None:  # item 413: appended last, so pre-413 messages keep their CRC bytes
+            parts.append(self.arm._canonical())
         return b"".join(parts)
 
     def compute_crc(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
@@ -777,6 +820,7 @@ class LowState:
             "stamp_ns": int(self.stamp_ns), "imu": self.imu.to_wire(), "motor": self.motor.to_wire(),
             "neck": None if self.neck is None else self.neck.to_wire(),
             "sim": None if self.sim is None else self.sim.to_wire(), "crc": self.crc,
+            **({} if self.arm is None else {"arm": self.arm.to_wire()}),
         }, use_bin_type=True)
 
     @classmethod
@@ -793,7 +837,8 @@ class LowState:
         msg = cls(tick=int(d["tick"]), stamp_ns=int(d["stamp_ns"]), imu=IMUState.from_wire(d["imu"]),
                   motor=MotorStateBlock.from_wire(d["motor"], NUM_MOTORS, "motor"),
                   neck=None if neck is None else MotorStateBlock.from_wire(neck, NUM_NECK, "neck"),
-                  sim=None if sim is None else SimState.from_wire(sim), crc=int(d["crc"]))
+                  sim=None if sim is None else SimState.from_wire(sim),
+                  arm=None if d.get("arm") is None else ArmState.from_wire(d["arm"]), crc=int(d["crc"]))
         if verify_crc and msg.compute_crc(imu_health=imu_h, motor_health=mot_h, **src) != msg.crc:
             raise CrcError(
                 f"LowState CRC mismatch: got {msg.crc:#010x}, "

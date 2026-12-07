@@ -743,11 +743,17 @@ needs these details to interoperate. They are additive; nothing above changes.
   - *Added for item 325:* optional `motor.tau_src` (uint8[22]; neck likewise). 0 = `tau_est` is the producer's
     native torque (0x500 `t`, sim applied torque); 1 = the producer substituted `sign × iq × Kt` for a railed `t`.
     `tau_src = 1` with `tau_valid = 0` is rejected by `validate()`. Absent decodes as all 0.
+  - *Added for item 413:* optional top-level `arm{nonce, armed}` (`ArmState`): `nonce` = uint32 the HAL accepted in its
+    last `arm(nonce)` (0 = never armed), `armed` = 1 while that arm holds (0 after disarm / latched group fault).
+    The deploy FSM's operator re-arm (item 201) requires `armed == 1`, `nonce` equal to the operator's nonce and
+    different from the nonce armed when the L4 trip latched. Absent (pre-413 sender, Newton bridge) decodes as `None`;
+    the key is omitted when `None`, so legacy bytes are unchanged. Schema string stays `dropbear_hg-v1`.
 - **CRC.** Unitree's `crc32_core` is applied to the canonical bytes (`<I tick`, `<q stamp_ns`, then every
   array in field order), read as little-endian uint32 words. Patch 0004 appends `<II imu.valid imu.age_us` after
   `imu.rpy`; item 85 appends motor `tau_valid` (uint8×N) then `age_us` (uint32×N) after the motor field arrays
   (and the same for neck when present); item 325 appends `tau_src` (uint8×N) after `age_us` when the key is
-  present. A message without those keys is checked over the legacy bytes.
+  present. Item 413 appends `<IB arm.nonce arm.armed` last (after `sim`) when `arm` is present. A message without
+  those keys is checked over the legacy bytes.
 - **Safety semantics.** The robot side holds the last command.
   - If no command arrives for more than 100 ms (wall clock), it switches to damping (`kp=0`, `kd=damping`).
   - The Newton bridge stays paused until the first command arrives.

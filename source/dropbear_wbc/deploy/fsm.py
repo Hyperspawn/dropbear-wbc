@@ -44,7 +44,10 @@ Operator re-arm (item 201, notes/157): the latch is left only through :meth:`Dep
 robot side must first disarm (every gated motor at mode != 1 on a step after the trip), then be armed again with a
 fresh nonce (HAL ``arm(nonce)``; all gated motors back at mode 1); the call is refused while an IMU / motor-tau /
 LowState-freshness / tilt fault is present or the nonce was already accepted, and on success it clears the latch and
-enters ``MOVE_TO_DEFAULT`` (never ``POLICY``).
+enters ``MOVE_TO_DEFAULT`` (never ``POLICY``). Item 413: when the LowState carries ``arm`` (:class:`ArmState`), the
+call also needs ``arm.armed == 1`` (else ``not_rearmed``), ``arm.nonce == nonce`` (else ``nonce_mismatch``) and a nonce
+other than the one armed when the trip latched (else ``nonce_stale``: the HAL was never re-armed). Without ``arm`` the
+fresh arm is still inferred from mode 0 -> 1; ``fsm.rearm_require_arm_nonce`` refuses that case (``arm_nonce_unknown``).
 
 Motor torque-health gate (item 314, item 85 follow-up): optional (``fsm.motor_tau_gate``, default off). When on,
 ``POLICY`` is refused, and left for ``PASSIVE`` in the same step, when more than ``fsm.motor_tau_max_bad`` gated
@@ -149,6 +152,7 @@ class DeployController:
         self.rearms: list[dict] = []              # request_rearm() attempts, accepted and refused (item 201)
         self._used_nonces: set[int] = set()       # arm nonces accepted by request_rearm(); never accepted twice
         self._disarm_seen = False                 # all gated motors at mode != 1 on a step since the latch was set
+        self._trip_arm_nonce: int | None = None   # LowState.arm.nonce when the latch was set (item 413)
         mask_t = cfg.fsm.motor_tau_mask
         self._tau_mask = np.ones(n, bool) if mask_t is None else np.asarray(mask_t, bool).reshape(n)
         self._tau_tick: int | None = None
@@ -306,6 +310,7 @@ class DeployController:
         """Operator reset of the motor-mode latch (after the robot side was re-armed). Stays in ``PASSIVE``."""
         self.latched = None
         self._disarm_seen = False
+        self._trip_arm_nonce = None
         self._mode_armed[:] = False
         self._mode_bad_steps[:] = 0
 
@@ -318,7 +323,10 @@ class DeployController:
         mode 1 again) -> ``request_rearm(nonce)`` clears the latch and enters ``MOVE_TO_DEFAULT`` (never ``POLICY``).
 
         Refused, with the state unchanged and the latch kept, when: not latched; ``nonce`` is not a positive uint32 or
-        was already accepted; no full disarm was seen since the trip; a gated motor is not at mode 1 now; or a trip
+        was already accepted; no full disarm was seen since the trip; a gated motor is not at mode 1 now; the
+        LowState ``arm`` block (item 413) says not armed, carries another nonce, or still the pre-trip nonce
+        (``not_rearmed`` / ``nonce_mismatch`` / ``nonce_stale``), or is absent while
+        ``fsm.rearm_require_arm_nonce`` (``arm_nonce_unknown``); or a trip
         cause is still present on ``low_state`` (IMU fault, motor-tau fault, stale LowState, tilt over
         ``bad_orientation_rad``). A refused attempt does not consume the nonce. Every attempt is appended to
         ``self.rearms`` and reported in the next step's transitions.
@@ -337,6 +345,17 @@ class DeployController:
             mode = np.asarray(low_state.motor.mode).reshape(-1)
             if mode.shape[0] != motors.NUM_MOTORS or np.any(self._mode_mask & (mode != MotorMode.ENABLE)):
                 reason = "not_rearmed"
+        arm = low_state.arm
+        if reason is None:  # item 413: the HAL's own arm record, when the producer reports it
+            if arm is None:
+                if self.cfg.fsm.rearm_require_arm_nonce:
+                    reason = "arm_nonce_unknown"
+            elif int(arm.armed) != 1:
+                reason = "not_rearmed"
+            elif int(arm.nonce) != int(nonce):
+                reason = "nonce_mismatch"
+            elif self._trip_arm_nonce is not None and int(arm.nonce) == self._trip_arm_nonce:
+                reason = "nonce_stale"
         if reason is None:
             fault, _ = self.observe_imu(low_state, t)
             if fault is None:
@@ -351,6 +370,8 @@ class DeployController:
         self.rearms.append({"t": t, "tick": int(low_state.tick),
                             "nonce": int(nonce) if is_int else repr(nonce),
                             "ok": reason is None, "reason": reason or "rearmed",
+                            "wire_nonce": None if arm is None else int(arm.nonce),
+                            "wire_armed": None if arm is None else int(arm.armed),
                             "latched": None if self.latched is None else self.latched["reason"]})
         if reason is not None:
             self._pending.append(f"{self.state.value}->rearm refused({reason})")
@@ -511,7 +532,9 @@ class DeployController:
             reason = self._motor_mode_check(low_state, t, info)
             if reason is not None:
                 self._pending.append(f"{self.state.value}->passive({reason})")
-                self.latched = {"t": t, "tick": int(low_state.tick), "from": self.state.value, "reason": reason}
+                self._trip_arm_nonce = None if low_state.arm is None else int(low_state.arm.nonce)
+                self.latched = {"t": t, "tick": int(low_state.tick), "from": self.state.value, "reason": reason,
+                                "arm_nonce": self._trip_arm_nonce}
                 self.trips.append(dict(self.latched))
                 self.state = FsmState.PASSIVE
                 self._t_active = None

@@ -151,6 +151,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--rearm-file", type=Path, default=None,
                     help="operator re-arm after an L4 trip (item 201): 'echo NONCE > PATH' is one re-arm request "
                          "(consumed; MoveToDefault -> Hold, never Policy); a request present at start is dropped")
+    ap.add_argument("--rearm-require-arm-nonce", action="store_true",
+                    help="refuse a --rearm-file request when LowState carries no arm block (item 413; real HAL)")
     ap.add_argument("--motor-tau-gate", action="store_true",
                     help="enable the optional FSM POLICY gate on motor.tau_valid / age_us (item 314; default off)")
     ap.add_argument("--motor-tau-max-age-ms", type=float, default=None,
@@ -411,6 +413,8 @@ def build(args) -> tuple[DeployConfig, DeployController]:
         cfg.fsm.motor_mode_gate = False
     if args.motor_mode_grace_steps is not None:
         cfg.fsm.motor_mode_grace_steps = int(args.motor_mode_grace_steps)
+    if args.rearm_require_arm_nonce:
+        cfg.fsm.rearm_require_arm_nonce = True
     if args.motor_tau_gate:
         cfg.fsm.motor_tau_gate = True
     if args.motor_tau_max_age_ms is not None:
@@ -774,6 +778,7 @@ def main(argv=None) -> int:
             "motor_mode_gate": {"enabled": bool(cfg.fsm.motor_mode_gate),
                                 "grace_steps": int(cfg.fsm.motor_mode_grace_steps),
                                 "arm_timeout_s": cfg.fsm.motor_mode_arm_timeout_s,
+                                "rearm_require_arm_nonce": bool(cfg.fsm.rearm_require_arm_nonce),
                                 "latched": ctrl.latched, "refused": ctrl.refused,
                                 "trips": ctrl.trips, "rearms": ctrl.rearms},
             "loop_timing": sched.summary() if sched is not None else None,

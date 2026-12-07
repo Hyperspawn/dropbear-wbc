@@ -44,6 +44,7 @@ class FakeRobot(BindFirstRobot):
         self.last_kp = None
         self.tau_valid = tau_valid  # item 322: per-slot motor health to publish (None = fixture default)
         self.age_us = age_us
+        self.arm = None     # item 413: LowState.arm (sdk ArmState) to publish; None = no arm block
         # Item 449 (0137 pattern from item 448): opt-in lockstep, gated ticks. The free-running loop ticks as fast as
         # it can (~3.4x real time on the box, more on a fast host), so a script thread keyed on fake ticks raced the
         # runner, whose --duration and FSM phases are counted in those same ticks: a script thread woken ~70 ms late
@@ -119,6 +120,7 @@ class FakeRobot(BindFirstRobot):
                     st.motor.tau_valid[:] = self.tau_valid
                 if self.age_us is not None:
                     st.motor.age_us[:] = self.age_us
+                st.arm = self.arm
                 pub.Write(st)
                 time.sleep(0.0002)
         finally:

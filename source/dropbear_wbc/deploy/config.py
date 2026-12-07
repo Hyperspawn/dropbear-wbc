@@ -217,6 +217,9 @@ class FsmCfg:
             item-156 summary gate fails that run instead.
         motor_mode_mask: SDK-order bool mask of gated motors (``None`` = all 22; every motor is hold- or
             policy-controlled in the active states).
+        rearm_require_arm_nonce: item 413. Refuse ``request_rearm`` (``arm_nonce_unknown``) when the LowState carries
+            no ``arm`` block. Default off (Newton bridge / legacy producers do not send it); turn on for the real HAL
+            once it fills ``arm``. With ``arm`` present the nonce equality check always applies.
         motor_tau_gate: optional POLICY gate on ``LowState.motor.tau_valid`` / ``age_us`` (item 314, follow-up of
             item 85). When on, refuse ``POLICY`` and leave it for ``PASSIVE`` in the same step when more than
             ``motor_tau_max_bad`` gated slots are railed (``tau_valid != 1``) or stale (``age_us`` unknown /
@@ -265,6 +268,7 @@ class FsmCfg:
     motor_mode_grace_steps: int = 1
     motor_mode_arm_timeout_s: float | None = 0.5
     motor_mode_mask: np.ndarray | None = None
+    rearm_require_arm_nonce: bool = False
     motor_tau_gate: bool = False
     motor_tau_max_age_s: float | None = 0.060
     motor_tau_max_bad: int = 0
@@ -702,6 +706,8 @@ def _fsm_from(d: dict | None) -> FsmCfg:
         fsm.motor_mode_grace_steps = int(d["motor_mode_grace_steps"])
         if fsm.motor_mode_grace_steps < 0:
             raise ValueError("fsm.motor_mode_grace_steps must be >= 0")
+    if "rearm_require_arm_nonce" in d:
+        fsm.rearm_require_arm_nonce = bool(d["rearm_require_arm_nonce"])
     if "motor_mode_arm_timeout_s" in d:
         v = d["motor_mode_arm_timeout_s"]
         fsm.motor_mode_arm_timeout_s = None if v is None else float(v)
