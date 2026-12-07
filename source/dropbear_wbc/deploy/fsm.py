@@ -434,7 +434,8 @@ class DeployController:
     def request(self, new: FsmState, low_state: LowState, t: float, state_age_s: float | None = None) -> bool:
         """Enter ``new`` (runs its ``enter`` logic). Returns ``False`` when ``POLICY`` is refused by the IMU gate, the
         optional motor-tau gate (item 314), the state freshness gate or the tilt check (``bad_orientation``, item 275),
-        or (for any non-Passive state) by the motor-mode latch; the state is then unchanged.
+        or (for any non-Passive state) by the motor-mode latch or the arm entry gate (``arm_not_armed``, item 453:
+        ``LowState.arm`` present with ``armed`` != 1 or nonce 0); the state is then unchanged.
 
         Every transition (including refusals) is reported in the next step's ``StepInfo.transitions`` in order, so a
         request followed by a trip in the same step keeps both. An IMU refusal reports
@@ -447,6 +448,16 @@ class DeployController:
             return False
         if new == FsmState.POLICY and self.policy is None:
             raise RuntimeError("POLICY requested but no ONNX policy is loaded")
+        arm = low_state.arm
+        if (new != FsmState.PASSIVE and self.cfg.fsm.arm_entry_gate and arm is not None
+                and (int(arm.armed) != 1 or int(arm.nonce) == 0)):
+            # item 453: the HAL says it is not armed; never start sending targets into a disarmed group
+            self.refused.append({"t": t, "requested": new.value, "latched": None, "reason": "arm_not_armed",
+                                 "wire_nonce": int(arm.nonce), "wire_armed": int(arm.armed)})
+            if self._last_refusal != "arm_not_armed":
+                self._pending.append(f"{self.state.value}->{new.value}(refused:arm_not_armed)")
+            self._last_refusal = "arm_not_armed"
+            return False
         if new == FsmState.POLICY:
             fault, _ = self.observe_imu(low_state, t)
             if fault is None:

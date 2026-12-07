@@ -98,10 +98,10 @@ def test_passive_disarm_and_new_nonce_before_activation_is_not_a_trip():
     assert r.c.latched is None and r.c.state == FsmState.HOLD
 
 
-def test_activation_while_never_armed_is_left_to_the_mode_gate():
-    r = Rig()
-    r.hold(ArmState(0, 0))                    # HAL never armed: no 1 -> 0 edge, nothing to lose
-    assert r.c.latched is None
+def test_activation_while_never_armed_is_refused_at_entry():
+    r = Rig()                                 # item 453: no 1 -> 0 edge to trip on, so the entry gate refuses
+    assert r.c.request(FsmState.MOVE_TO_DEFAULT, r.st(ONES, ArmState(0, 0)), 0.0) is False
+    assert r.c.state == FsmState.PASSIVE and r.c.latched is None
 
 
 def test_rearm_after_arm_lost_trip_and_second_trip():

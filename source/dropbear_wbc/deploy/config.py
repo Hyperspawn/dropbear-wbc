@@ -225,6 +225,11 @@ class FsmCfg:
             (``arm_nonce_changed``) or no ``arm`` block any more (``arm_block_missing``) latches Passive
             like an L4 motor-mode trip, on the first such step (no grace: the HAL record is not a noisy per-motor
             reply). No effect while the producer never sends ``arm``. Default on.
+        arm_entry_gate: item 453. ``request`` of MoveToDefault / Hold / Policy is refused (``arm_not_armed``, state
+            unchanged, logged in ``refused``) while ``LowState.arm`` is present and reports ``armed`` != 1 or nonce 0.
+            Before, such a request was accepted and the FSM streamed targets into a disarmed group: no motor-mode
+            trip when modes never read 1, none at all when stale modes read 1. No effect without an ``arm`` block.
+            Default on.
         motor_tau_gate: optional POLICY gate on ``LowState.motor.tau_valid`` / ``age_us`` (item 314, follow-up of
             item 85). When on, refuse ``POLICY`` and leave it for ``PASSIVE`` in the same step when more than
             ``motor_tau_max_bad`` gated slots are railed (``tau_valid != 1``) or stale (``age_us`` unknown /
@@ -275,6 +280,7 @@ class FsmCfg:
     motor_mode_mask: np.ndarray | None = None
     rearm_require_arm_nonce: bool = False
     arm_lost_gate: bool = True
+    arm_entry_gate: bool = True
     motor_tau_gate: bool = False
     motor_tau_max_age_s: float | None = 0.060
     motor_tau_max_bad: int = 0
@@ -714,6 +720,8 @@ def _fsm_from(d: dict | None) -> FsmCfg:
             raise ValueError("fsm.motor_mode_grace_steps must be >= 0")
     if "arm_lost_gate" in d:
         fsm.arm_lost_gate = bool(d["arm_lost_gate"])
+    if "arm_entry_gate" in d:
+        fsm.arm_entry_gate = bool(d["arm_entry_gate"])
     if "rearm_require_arm_nonce" in d:
         fsm.rearm_require_arm_nonce = bool(d["rearm_require_arm_nonce"])
     if "motor_mode_arm_timeout_s" in d:
