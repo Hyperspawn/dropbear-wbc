@@ -249,6 +249,10 @@ is one request, consumed (deleted) by the runner; a request present at start-up 
 (`nonce_mismatch`) and a nonce other than the one armed at the trip (`nonce_stale`); each `rearms` entry records
 `wire_nonce` / `wire_armed` and each trip its `arm_nonce`. A producer without `arm` (Newton bridge today) keeps the
 mode 0 -> 1 inference; `--rearm-require-arm-nonce` (`fsm.rearm_require_arm_nonce`) refuses that (`arm_nonce_unknown`).
+*Item 452:* with `fsm.arm_lost_gate` (default on, needs `motor_mode_gate`) an `arm` record seen armed that reports
+`armed` 0 (`arm_lost`), another nonce while armed (`arm_nonce_changed`) or disappears (`arm_block_missing`) during
+MoveToDefault / Hold / Policy latches PASSIVE on that step like an L4 trip (no grace); a motor-mode trip in the same step wins.
+No effect while the producer sends no `arm`.
 
 ### 6.2 Clocks, rates and logs
 

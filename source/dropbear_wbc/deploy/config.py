@@ -220,6 +220,11 @@ class FsmCfg:
         rearm_require_arm_nonce: item 413. Refuse ``request_rearm`` (``arm_nonce_unknown``) when the LowState carries
             no ``arm`` block. Default off (Newton bridge / legacy producers do not send it); turn on for the real HAL
             once it fills ``arm``. With ``arm`` present the nonce equality check always applies.
+        arm_lost_gate: item 452 (needs ``motor_mode_gate``). While MoveToDefault / Hold / Policy, a HAL arm record
+            that was seen armed and then reports ``armed`` 0 (``arm_lost``), a different nonce while still armed
+            (``arm_nonce_changed``) or no ``arm`` block any more (``arm_block_missing``) latches Passive
+            like an L4 motor-mode trip, on the first such step (no grace: the HAL record is not a noisy per-motor
+            reply). No effect while the producer never sends ``arm``. Default on.
         motor_tau_gate: optional POLICY gate on ``LowState.motor.tau_valid`` / ``age_us`` (item 314, follow-up of
             item 85). When on, refuse ``POLICY`` and leave it for ``PASSIVE`` in the same step when more than
             ``motor_tau_max_bad`` gated slots are railed (``tau_valid != 1``) or stale (``age_us`` unknown /
@@ -269,6 +274,7 @@ class FsmCfg:
     motor_mode_arm_timeout_s: float | None = 0.5
     motor_mode_mask: np.ndarray | None = None
     rearm_require_arm_nonce: bool = False
+    arm_lost_gate: bool = True
     motor_tau_gate: bool = False
     motor_tau_max_age_s: float | None = 0.060
     motor_tau_max_bad: int = 0
@@ -706,6 +712,8 @@ def _fsm_from(d: dict | None) -> FsmCfg:
         fsm.motor_mode_grace_steps = int(d["motor_mode_grace_steps"])
         if fsm.motor_mode_grace_steps < 0:
             raise ValueError("fsm.motor_mode_grace_steps must be >= 0")
+    if "arm_lost_gate" in d:
+        fsm.arm_lost_gate = bool(d["arm_lost_gate"])
     if "rearm_require_arm_nonce" in d:
         fsm.rearm_require_arm_nonce = bool(d["rearm_require_arm_nonce"])
     if "motor_mode_arm_timeout_s" in d:

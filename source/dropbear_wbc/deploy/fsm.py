@@ -153,6 +153,7 @@ class DeployController:
         self._used_nonces: set[int] = set()       # arm nonces accepted by request_rearm(); never accepted twice
         self._disarm_seen = False                 # all gated motors at mode != 1 on a step since the latch was set
         self._trip_arm_nonce: int | None = None   # LowState.arm.nonce when the latch was set (item 413)
+        self._arm_held: int | None = None         # nonce of the HAL arm seen armed=1 and not yet lost (item 452)
         mask_t = cfg.fsm.motor_tau_mask
         self._tau_mask = np.ones(n, bool) if mask_t is None else np.asarray(mask_t, bool).reshape(n)
         self._tau_tick: int | None = None
@@ -311,6 +312,7 @@ class DeployController:
         self.latched = None
         self._disarm_seen = False
         self._trip_arm_nonce = None
+        self._arm_held = None
         self._mode_armed[:] = False
         self._mode_bad_steps[:] = 0
 
@@ -409,6 +411,23 @@ class DeployController:
             if never.size:
                 return "motor_mode_never_armed:" + ",".join(motors.MOTOR_NAMES[i] for i in never)
         return None
+
+    def _arm_check(self, low_state: LowState) -> str | None:
+        """Item 452: track the HAL arm record; return ``arm_lost`` / ``arm_nonce_changed`` / ``arm_block_missing``
+        when it is lost while an active state runs (see ``FsmCfg.arm_lost_gate``), else ``None``."""
+        arm = low_state.arm
+        held = self._arm_held
+        reason = None
+        if arm is not None and int(arm.armed) == 1:
+            if held is not None and int(arm.nonce) != held:
+                reason = "arm_nonce_changed"
+            self._arm_held = int(arm.nonce)
+        elif held is not None:
+            reason = "arm_block_missing" if arm is None else "arm_lost"
+            self._arm_held = None
+        if self.state == FsmState.PASSIVE or not self.cfg.fsm.arm_lost_gate:
+            return None
+        return reason
 
     # ------------------------------------------------------------------ transitions
 
@@ -530,6 +549,8 @@ class DeployController:
         info = StepInfo(state=self.state, q_des=np.zeros(n), extra=info_extra)
         if cfg.fsm.motor_mode_gate:
             reason = self._motor_mode_check(low_state, t, info)
+            arm_reason = self._arm_check(low_state)
+            reason = reason or arm_reason
             if reason is not None:
                 self._pending.append(f"{self.state.value}->passive({reason})")
                 self._trip_arm_nonce = None if low_state.arm is None else int(low_state.arm.nonce)

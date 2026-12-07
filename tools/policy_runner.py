@@ -779,6 +779,7 @@ def main(argv=None) -> int:
                                 "grace_steps": int(cfg.fsm.motor_mode_grace_steps),
                                 "arm_timeout_s": cfg.fsm.motor_mode_arm_timeout_s,
                                 "rearm_require_arm_nonce": bool(cfg.fsm.rearm_require_arm_nonce),
+                                "arm_lost_gate": bool(cfg.fsm.arm_lost_gate),
                                 "latched": ctrl.latched, "refused": ctrl.refused,
                                 "trips": ctrl.trips, "rearms": ctrl.rearms},
             "loop_timing": sched.summary() if sched is not None else None,
