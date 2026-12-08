@@ -63,7 +63,7 @@ def test_refusal_is_reported_once_per_streak_and_then_entry_works():
     for _ in range(5):
         assert r.req(FsmState.MOVE_TO_DEFAULT, ZEROS, ArmState(0, 0)) is False
         r.step(ZEROS, ArmState(0, 0))
-    assert len(r.c.refused) == 5
+    assert len(r.c.refused) == 1 and r.c.refused[0]["count"] == 5 and r.c.refusal_count == 5  # item 456: one streak
     assert r.transitions.count("passive->move_to_default(refused:arm_not_armed)") == 1
     assert r.req(FsmState.MOVE_TO_DEFAULT, ONES, ArmState(5, 1)) is True
     r.step(ONES, ArmState(5, 1), 20)

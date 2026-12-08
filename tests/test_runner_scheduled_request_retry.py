@@ -113,7 +113,9 @@ def test_arm_wait_deadline_stops_retrying_and_fails(tmp_path):
     assert ent["outcome"] == "abandoned:arm_wait_timeout"
     assert ent["attempts"] == round(0.5 / STEP) + 1                       # t = 0.10 .. 0.60 inclusive
     assert all(r["fsm"] == "passive" for r in steps)
-    assert len(s["motor_mode_gate"]["refused"]) == ent["attempts"]       # no request after the deadline
+    g = s["motor_mode_gate"]                                             # no request after the deadline
+    assert g["refusal_count"] == ent["attempts"] and sum(e["count"] for e in g["refused"]) == ent["attempts"]
+    assert len(g["refused"]) == 1                                         # item 456: one streak
 
 
 def test_arm_wait_zero_means_no_retry(tmp_path):

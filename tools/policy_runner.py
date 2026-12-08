@@ -672,7 +672,7 @@ def main(argv=None) -> int:
             if seq_i < len(schedule) and t >= schedule[seq_i][0] and ctrl.state == FsmState.PASSIVE:
                 ent = sched_log[seq_i]
                 ent["attempts"] += 1
-                n_refused = len(ctrl.refused)
+                n_refused = ctrl.refusal_count  # item 456: ctrl.refused is run-length encoded, count refusals instead
                 if ctrl.request(schedule[seq_i][1], st, t):
                     ent["t_accepted"], ent["outcome"] = t, "accepted"
                     seq_i += 1
@@ -684,7 +684,7 @@ def main(argv=None) -> int:
                 else:
                     if ctrl.latched is not None:
                         why = "motor_mode_latched"
-                    elif len(ctrl.refused) > n_refused:
+                    elif ctrl.refusal_count > n_refused:
                         why = str(ctrl.refused[-1].get("reason") or "unknown")
                     else:
                         why = "unknown"
@@ -840,6 +840,7 @@ def main(argv=None) -> int:
                                 "rearm_require_arm_nonce": bool(cfg.fsm.rearm_require_arm_nonce),
                                 "arm_lost_gate": bool(cfg.fsm.arm_lost_gate),
                                 "latched": ctrl.latched, "refused": ctrl.refused,
+                                "refusal_count": ctrl.refusal_count,
                                 "trips": ctrl.trips, "rearms": ctrl.rearms},
             "loop_timing": sched.summary() if sched is not None else None,
             "schedule": {"arm_wait_s": args.arm_wait_s, "entries": sched_log, "policy_at": policy_at,

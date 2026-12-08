@@ -147,7 +147,13 @@ class DeployController:
         self._mode_bad_steps = np.zeros(n, np.int64)  # consecutive steps at mode != 1 after armed
         self._t_active = None                     # controller time the current active stretch started
         self.latched: dict | None = None          # set by the motor-mode gate; cleared only by clear_latch()
-        self.refused: list[dict] = []             # requests refused while latched
+        # Refused requests (motor-mode latch, arm entry gate), one entry per streak (item 456): consecutive refusals with
+        # the same requested state / reason / latch / wire arm and no accepted transition or latch change in between
+        # are merged into the first entry (``t`` = first, ``t_last``, ``count``). A runner retrying every step used to
+        # append one entry per step (up to arm_wait_s / step_dt = 500). ``refusal_count`` counts every refusal.
+        self.refused: list[dict] = []
+        self.refusal_count = 0
+        self._refusal_key: tuple | None = None
         self.trips: list[dict] = []               # every latch set this run (kept after a re-arm, item 201)
         self.rearms: list[dict] = []              # request_rearm() attempts, accepted and refused (item 201)
         self._used_nonces: set[int] = set()       # arm nonces accepted by request_rearm(); never accepted twice
@@ -310,6 +316,7 @@ class DeployController:
     def clear_latch(self) -> None:
         """Operator reset of the motor-mode latch (after the robot side was re-armed). Stays in ``PASSIVE``."""
         self.latched = None
+        self._refusal_key = None
         self._disarm_seen = False
         self._trip_arm_nonce = None
         self._arm_held = None
@@ -431,6 +438,18 @@ class DeployController:
 
     # ------------------------------------------------------------------ transitions
 
+    def _log_refusal(self, t: float, rec: dict) -> None:
+        """Item 456: append a refused request to ``refused``, or extend the open streak when ``rec`` matches it."""
+        self.refusal_count += 1
+        key = tuple(rec.items())
+        if self.refused and key == self._refusal_key:
+            last = self.refused[-1]
+            last["t_last"] = t
+            last["count"] += 1
+            return
+        self.refused.append({"t": t, **rec, "t_last": t, "count": 1})
+        self._refusal_key = key
+
     def request(self, new: FsmState, low_state: LowState, t: float, state_age_s: float | None = None) -> bool:
         """Enter ``new`` (runs its ``enter`` logic). Returns ``False`` when ``POLICY`` is refused by the IMU gate, the
         optional motor-tau gate (item 314), the state freshness gate or the tilt check (``bad_orientation``, item 275),
@@ -443,7 +462,7 @@ class DeployController:
         fault; callers may retry every step).
         """
         if self.latched is not None and new != FsmState.PASSIVE:
-            self.refused.append({"t": t, "requested": new.value, "latched": self.latched["reason"]})
+            self._log_refusal(t, {"requested": new.value, "latched": self.latched["reason"]})
             self._pending.append(f"{self.state.value}->{new.value}(refused:motor_mode_latched)")
             return False
         if new == FsmState.POLICY and self.policy is None:
@@ -452,8 +471,8 @@ class DeployController:
         if (new != FsmState.PASSIVE and self.cfg.fsm.arm_entry_gate and arm is not None
                 and (int(arm.armed) != 1 or int(arm.nonce) == 0)):
             # item 453: the HAL says it is not armed; never start sending targets into a disarmed group
-            self.refused.append({"t": t, "requested": new.value, "latched": None, "reason": "arm_not_armed",
-                                 "wire_nonce": int(arm.nonce), "wire_armed": int(arm.armed)})
+            self._log_refusal(t, {"requested": new.value, "latched": None, "reason": "arm_not_armed",
+                                  "wire_nonce": int(arm.nonce), "wire_armed": int(arm.armed)})
             if self._last_refusal != "arm_not_armed":
                 self._pending.append(f"{self.state.value}->{new.value}(refused:arm_not_armed)")
             self._last_refusal = "arm_not_armed"
@@ -474,6 +493,7 @@ class DeployController:
                 self._last_refusal = fault
                 return False
         self._last_refusal = None
+        self._refusal_key = None
         self._pending.append(f"{self.state.value}->{new.value}")
         self.state = new
         self._t_enter = t
@@ -568,6 +588,7 @@ class DeployController:
                 self.latched = {"t": t, "tick": int(low_state.tick), "from": self.state.value, "reason": reason,
                                 "arm_nonce": self._trip_arm_nonce}
                 self.trips.append(dict(self.latched))
+                self._refusal_key = None
                 self.state = FsmState.PASSIVE
                 self._t_active = None
                 info.state = self.state

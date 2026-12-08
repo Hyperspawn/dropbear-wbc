@@ -253,6 +253,10 @@ mode 0 -> 1 inference; `--rearm-require-arm-nonce` (`fsm.rearm_require_arm_nonce
 `armed` 0 (`arm_lost`), another nonce while armed (`arm_nonce_changed`) or disappears (`arm_block_missing`) during
 MoveToDefault / Hold / Policy latches PASSIVE on that step like an L4 trip (no grace); a motor-mode trip in the same step wins.
 No effect while the producer sends no `arm`.
+*Item 456:* `motor_mode_gate.refused` (latch and `arm_not_armed` refusals) has one entry per streak: consecutive
+refusals with the same requested state, reason, latch and wire arm, with no accepted transition or latch change in between,
+extend one entry (`t` = first, `t_last`, `count`); `motor_mode_gate.refusal_count` is the total. A never-armed run with the
+default `--arm-wait-s 10` logs 1 entry instead of 501.
 
 ### 6.2 Clocks, rates and logs
 
