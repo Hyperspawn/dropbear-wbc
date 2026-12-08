@@ -16,11 +16,16 @@ def test_fixture_low_state_leaves_stamp_to_transport():
 
 
 def _stamped_robot(stamp_fn, clock_fn=None):
-    """500 Hz fake robot (OS-assigned ports, tests/loopback_ports.py) that writes ``stamp_fn()`` into every LowState (non-zero => the transport keeps it).
+    """500 Hz fake robot (OS-assigned ports, tests/loopback_ports.py) that writes ``stamp_fn(since_cmd_s)`` into every LowState
+    (non-zero => the transport keeps it).
 
-    ``clock_fn(elapsed_s)`` optionally maps robot wall time to the time its tick counter reads; returning ``None``
-    publishes nothing (a silent publisher or bus stall), a value behind ``elapsed_s`` delivers frames whose tick trails
-    wall time (a backlogged link). Ticks never move backwards (item 283)."""
+    Scripted events are timed from the first LowCmd the robot receives (``since_cmd_s``, ``None`` before it), which is
+    within one step of the runner's own t = 0 (item 454). They used to be timed from robot thread start, so on a loaded
+    host the runner's build + connect (> 0.35 s at 64 busy loops) let a 0.25-0.35 s stall pass before the runner was
+    connected: 4/8 runs saw 0-2 instead of >= 3 state_stale steps.
+    ``clock_fn(since_cmd_s)`` optionally maps that time to the time the tick counter reads (identity before the first
+    LowCmd); returning ``None`` publishes nothing (a silent publisher or bus stall), a value behind it delivers frames
+    whose tick trails wall time (a backlogged link). Ticks never move backwards (item 283)."""
     from loopback_ports import BindFirstRobot
 
     class R(BindFirstRobot):
@@ -29,6 +34,7 @@ def _stamped_robot(stamp_fn, clock_fn=None):
             self.running, self.ticks = True, 0
             self.q = np.zeros(22)
             self.pub_t = {}  # tick -> perf_counter() at publish (item 288: attribute state faults to publisher gaps)
+            self.t_cmd0 = None  # perf_counter() at the first LowCmd received (item 454: event time origin)
 
         def run(self):
             channels = self.bind()
@@ -40,13 +46,18 @@ def _stamped_robot(stamp_fn, clock_fn=None):
             try:
                 while self.running:
                     cmd = sub.Read(timeout=0.0)
+                    now = time.perf_counter()
                     if cmd is not None:
                         self.q += 0.05 * (cmd.motor.q.astype(float) - self.q)
                         mode = np.asarray(cmd.motor.mode, dtype=np.uint8).copy()
-                    now = time.perf_counter()
-                    t_tick = now if clock_fn is None else clock_fn(now - t0)
-                    if t_tick is not None and clock_fn is not None:
-                        t_tick += t0
+                        if self.t_cmd0 is None:
+                            self.t_cmd0 = now
+                    since_cmd = None if self.t_cmd0 is None else now - self.t_cmd0
+                    t_tick = now
+                    if clock_fn is not None and since_cmd is not None:
+                        t_tick = clock_fn(since_cmd)
+                        if t_tick is not None:
+                            t_tick += self.t_cmd0
                     # clock-driven, not publish-counted (item 280)
                     tick = self.ticks if t_tick is None else _clock_tick(t0, t_tick)
                     if tick <= self.ticks:
@@ -55,7 +66,7 @@ def _stamped_robot(stamp_fn, clock_fn=None):
                         continue
                     self.ticks = tick
                     st = fx.low_state(self.ticks, self.q)
-                    st.stamp_ns = int(stamp_fn())
+                    st.stamp_ns = int(stamp_fn(since_cmd))
                     st.motor.mode[:] = mode
                     pub.Write(st)
                     self.pub_t[self.ticks] = time.perf_counter()
@@ -68,12 +79,20 @@ def _stamped_robot(stamp_fn, clock_fn=None):
     return R()
 
 
+def summary_failure(s, robot, out=""):
+    """Item 454: a runner summary without "transitions" means main() aborted before or inside the loop (CI only showed
+    KeyError 'transitions'); report its status/error and what the fake robot did so the next occurrence is classifiable."""
+    return {"status": s.get("status"), "error": s.get("error"), "stop": s.get("stop"),
+            "robot_alive": robot.is_alive(), "robot_ticks": robot.ticks, "frames_published": len(robot.pub_t),
+            "first_cmd_seen": robot.t_cmd0 is not None, "stdout_tail": out[-1500:]}
+
+
 # placeholder 1 ns, a clock 10 s ahead (negative age), a clock 1 h behind (age >> 1 s), and a same-host control.
 _CASES = {
-    "placeholder": (lambda: 1, False),
-    "ahead_10s": (lambda: time.perf_counter_ns() + 10_000_000_000, False),
-    "behind_1h": (lambda: max(1, time.perf_counter_ns() - 3_600_000_000_000), False),
-    "same_host": (lambda: 0, True),
+    "placeholder": (lambda _s: 1, False),
+    "ahead_10s": (lambda _s: time.perf_counter_ns() + 10_000_000_000, False),
+    "behind_1h": (lambda _s: max(1, time.perf_counter_ns() - 3_600_000_000_000), False),
+    "same_host": (lambda _s: 0, True),
 }
 
 
@@ -81,10 +100,11 @@ _CASES = {
 def test_runner_non_same_host_stamp_warns_and_gates_on_ticks(tmp_path, capsys, case):
     stamp_fn, expect_stamp_age = _CASES[case]
     if case == "behind_1h" and time.perf_counter_ns() < 3_600_000_000_000:
-        stamp_fn = lambda: 1  # noqa: E731  (fresh boot: perf_counter < 1 h; still a non-same-host stamp)
+        stamp_fn = lambda _s: 1  # noqa: E731  (fresh boot: perf_counter < 1 h; still a non-same-host stamp)
     robot = _stamped_robot(stamp_fn)
     s = _run_wall(tmp_path, robot)
     out = capsys.readouterr().out
+    assert "transitions" in s, summary_failure(s, robot, out)
     warned = "is not a same-host perf_counter stamp" in out
     assert warned is (not expect_stamp_age), out[-2000:]
     assert s["state_gate"]["stamp_age"] is expect_stamp_age, s["state_gate"]
@@ -100,11 +120,13 @@ def test_runner_non_same_host_stamp_warns_and_gates_on_ticks(tmp_path, capsys, c
 def test_publisher_stall_faults_are_attributed_not_hidden(tmp_path):
     """A 100 ms publisher stall during MOVE_TO_DEFAULT (no trip outside POLICY) yields state_stale steps that the
     attribution explains, so the relaxed assertion above still sees real faults and cannot mask a false trip."""
-    stamp = lambda: max(1, time.perf_counter_ns() - 3_600_000_000_000)  # noqa: E731
+    stamp = lambda _s: max(1, time.perf_counter_ns() - 3_600_000_000_000)  # noqa: E731
     if time.perf_counter_ns() < 3_600_000_000_000:
-        stamp = lambda: 1  # noqa: E731
+        stamp = lambda _s: 1  # noqa: E731
+    # runner t 0.25-0.35 s: passive 0.1 s, then MOVE_TO_DEFAULT 0.4 s
     robot = _stamped_robot(stamp, clock_fn=lambda e: None if 0.25 <= e < 0.35 else e)
     s = _run_wall(tmp_path, robot)
+    assert "transitions" in s, summary_failure(s, robot)
     names = [t["transition"] for t in s["transitions"]]
     assert "hold->policy" in names and not any("state_" in n for n in names), names
     assert s["state_gate"]["fault_steps"].get("state_stale", 0) >= 3, s["state_gate"]

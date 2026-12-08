@@ -14,17 +14,13 @@ import deploy_fixtures as fx
 from test_runner_stamp_warning import _stamped_robot
 from test_state_freshness_gate import _run_wall
 
-_SWITCH_S = 1.2  # robot wall time of the switch; POLICY starts ~0.7 s into the 2.0 s run
+_SWITCH_S = 1.2  # runner time of the switch (item 454: from the robot's first LowCmd); POLICY starts ~0.7 s into the 2.0 s run
 
 
 def _switching(foreign):
-    t_start: list[float] = []
-
-    def stamp():
-        now = time.perf_counter()
-        if not t_start:
-            t_start.append(now)
-        return 0 if now - t_start[0] < _SWITCH_S else foreign()  # 0 -> the transport stamps on this host
+    def stamp(since_cmd_s):
+        # 0 -> the transport stamps on this host
+        return 0 if since_cmd_s is None or since_cmd_s < _SWITCH_S else foreign()
 
     return stamp
 
@@ -68,13 +64,13 @@ def test_runner_midrun_foreign_stamp_falls_back_to_tick_gating(tmp_path, capsys,
 
 
 def test_runner_same_host_stamp_has_no_fallback(tmp_path, capsys):
-    s = _run_wall(tmp_path, _stamped_robot(lambda: 0))
+    s = _run_wall(tmp_path, _stamped_robot(lambda _s: 0))
     assert "is not a same-host perf_counter stamp" not in capsys.readouterr().out
     assert s["state_gate"]["stamp_age"] is True and s["state_gate"]["stamp_fallback"] is None
 
 
 # Item 283: after the fallback the transport age is gone, so a really stale stream must still trip state_stale via the
-# two tick rules alone. Robot wall time: stamp switches at 1.2 s, the stream degrades from 1.25 s; POLICY runs from
+# two tick rules alone. Runner time (from the robot's first LowCmd, item 454): stamp switches at 1.2 s, the stream degrades from 1.25 s; POLICY runs from
 # ~0.7 s until the 40-frame fixture motion ends (~1.5 s), so the trip has to land inside ~0.25 s.
 _DEGRADE_S = 1.25
 _DEGRADE = {
