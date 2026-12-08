@@ -32,6 +32,13 @@ accepted only after the robot side disarmed and re-armed, with no IMU / state / 
 then MoveToDefault -> Hold. The runner never enters Policy again after a re-arm. A request present at start-up is
 deleted unused.
 
+Scheduled transitions (item 455): the MoveToDefault entry at ``--passive-s`` is retried every control step while the FSM
+refuses it with ``arm_not_armed`` (``LowState.arm`` present, HAL not armed yet), for at most ``--arm-wait-s`` controller
+seconds after the scheduled time; a late entry shifts the Policy entry by the same delay (full ``--move-s`` +
+``--hold-s``). Any other refusal (a motor-mode latch: only an operator re-arm clears it) is not retried. A scheduled
+MoveToDefault or Policy entry that came due and was never accepted makes an otherwise ``executed`` run ``failed``
+(``summary["schedule"]``).
+
 Writes a JSONL step log and a JSON summary (loop rates, latency, per-motor
 tracking error, fall time from the privileged sim block when present).
 """
@@ -102,6 +109,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--passive-s", type=float, default=0.1)
     ap.add_argument("--hold-s", type=float, default=1.0, help="policy mode: time in Hold before Policy")
     ap.add_argument("--move-s", type=float, default=None, help="override MoveToDefault duration [s]")
+    ap.add_argument("--arm-wait-s", type=float, default=10.0,
+                    help="item 455: retry the scheduled MoveToDefault entry every step while it is refused with "
+                         "arm_not_armed (HAL arm not landed yet), for at most this many controller seconds after "
+                         "--passive-s; then give up and fail the run (0 = no retry)")
     ap.add_argument("--no-bad-orientation", action="store_true", help="disable Policy->Passive tilt check")
     ap.add_argument("--imu-max-age-ms", type=float, default=None,
                     help="IMU staleness gate [ms] for POLICY (default: config / 60; <= 0 disables the age check)")
@@ -601,6 +612,11 @@ def main(argv=None) -> int:
         sched = WallSchedule(cfg.step_dt) if args.clock == "wall" else None
         timing_rows = [] if (sched is not None and args.timing_gate) else None
         seq_i = 0
+        # Item 455: one record per scheduled request; a refused request used to be dropped (seq_i advanced anyway), so
+        # an arm landing after --passive-s left the run Passive for its whole duration with status "executed".
+        sched_log = [{"state": s.value, "t_sched": float(ts), "attempts": 0, "refusals": {}, "first_refusal_t": None,
+                      "t_accepted": None, "outcome": "pending"} for ts, s in schedule]
+        policy_attempts, policy_refusals = 0, 0
         if args.rearm_file is not None and _take_rearm_request(args.rearm_file) is not None:
             print(f"[runner] ignored a re-arm request present at start-up ({args.rearm_file})", flush=True)
         stamp_fallback = None  # item 281: first frame whose stamp stopped being a same-host perf_counter stamp
@@ -654,11 +670,47 @@ def main(argv=None) -> int:
             if sched is not None:
                 sched.record()
             if seq_i < len(schedule) and t >= schedule[seq_i][0] and ctrl.state == FsmState.PASSIVE:
-                ctrl.request(schedule[seq_i][1], st, t)
-                seq_i += 1
+                ent = sched_log[seq_i]
+                ent["attempts"] += 1
+                n_refused = len(ctrl.refused)
+                if ctrl.request(schedule[seq_i][1], st, t):
+                    ent["t_accepted"], ent["outcome"] = t, "accepted"
+                    seq_i += 1
+                    if ent["attempts"] > 1:
+                        print(f"[runner] t={t:6.3f}s scheduled {ent['state']} accepted after {ent['attempts']} attempts "
+                              f"({1e3 * (t - ent['t_sched']):.0f} ms late; refusals {ent['refusals']})", flush=True)
+                        if policy_at is not None:  # keep the full MoveToDefault + Hold before Policy
+                            policy_at = t + cfg.fsm.move_to_default_s + args.hold_s
+                else:
+                    if ctrl.latched is not None:
+                        why = "motor_mode_latched"
+                    elif len(ctrl.refused) > n_refused:
+                        why = str(ctrl.refused[-1].get("reason") or "unknown")
+                    else:
+                        why = "unknown"
+                    if why not in ent["refusals"]:
+                        print(f"[runner] t={t:6.3f}s scheduled {ent['state']} refused: {why}", flush=True)
+                    ent["refusals"][why] = ent["refusals"].get(why, 0) + 1
+                    if ent["first_refusal_t"] is None:
+                        ent["first_refusal_t"] = t
+                    # Only "HAL not armed yet" is waited for. A latch needs an operator re-arm (request_rearm then
+                    # enters MoveToDefault itself); retrying it would never clear it and an unknown refusal is not ours
+                    # to override.
+                    if why != "arm_not_armed":
+                        ent["outcome"] = f"abandoned:{why}"
+                        seq_i += 1
+                    elif t - ent["t_sched"] >= args.arm_wait_s:
+                        ent["outcome"] = "abandoned:arm_wait_timeout"
+                        seq_i += 1
+                        print(f"[runner] FAIL: t={t:6.3f}s scheduled {ent['state']} still refused (arm_not_armed) "
+                              f"{t - ent['t_sched']:.3f} s after its time (--arm-wait-s {args.arm_wait_s}); staying "
+                              "Passive, the run will fail", flush=True)
             if policy_at is not None and t >= policy_at and ctrl.state == FsmState.HOLD:
+                policy_attempts += 1
                 if ctrl.request(FsmState.POLICY, st, t, state_age_s=age_s):  # refused on an IMU, state or tilt fault: retry next step
                     policy_at = None
+                else:
+                    policy_refusals += 1
             nonce = _take_rearm_request(args.rearm_file) if args.rearm_file is not None else None
             if nonce is not None:
                 ok, why = ctrl.request_rearm(nonce, st, t, state_age_s=age_s)
@@ -754,6 +806,13 @@ def main(argv=None) -> int:
             status = "tripped"  # FSM L4 gate fired (item 157); stays "tripped" after an operator re-arm (item 201)
         if status == "executed" and stop.by_signal:
             status = "interrupted"  # item 270: a SIGINT/SIGTERM/SIGHUP stop is not a completed --duration run
+        # Item 455: a scheduled transition that came due and was never accepted is not an executed run.
+        sched_fail = [f"{e['state']} at {e['t_sched']:.3f} s: {e['outcome']} after {e['attempts']} attempts "
+                      f"(refusals {e['refusals']})" for e in sched_log if e["attempts"] and e["outcome"] != "accepted"]
+        if policy_at is not None and policy_attempts:
+            sched_fail.append(f"policy at {policy_at:.3f} s: never accepted after {policy_attempts} attempts")
+        if status == "executed" and sched_fail:
+            status = "failed"
         summary.update({
             "status": status, "steps": steps, "controller_time_s": ctrl_time(st),
             "motor_mode_max": motor_mode_max,
@@ -783,9 +842,15 @@ def main(argv=None) -> int:
                                 "latched": ctrl.latched, "refused": ctrl.refused,
                                 "trips": ctrl.trips, "rearms": ctrl.rearms},
             "loop_timing": sched.summary() if sched is not None else None,
+            "schedule": {"arm_wait_s": args.arm_wait_s, "entries": sched_log, "policy_at": policy_at,
+                         "policy_attempts": policy_attempts, "policy_refusals": policy_refusals,
+                         "failures": sched_fail},
             "final_fsm": ctrl.state.value, "subscriber": sub.stats, "publisher": pub.stats, "keepalives": keepalives,
             "privileged_terms": ctrl.obs_builder.privileged_terms if ctrl.obs_builder else [],
         })
+        if status == "failed" and sched_fail and mode_ok:
+            summary["error"] = "scheduled transition never accepted: " + "; ".join(sched_fail)
+            print(f"[runner] FAIL: {summary['error']}", flush=True)
         if (sched is not None and args.max_overrun_steps is not None and summary["status"] in ("executed", "tripped")
                 and sched.overrun_steps > args.max_overrun_steps):
             summary["status"] = "failed"
