@@ -49,7 +49,8 @@ def test_runner_midrun_foreign_stamp_falls_back_to_tick_gating(tmp_path, capsys,
     names = [t["transition"] for t in s["transitions"]]
     unexplained = fx.unexplained_state_faults(tmp_path / "steps.jsonl", robot.pub_t)
     # Item 290: a trip must leave enough in the CI log to tell a host stall from a false trip.
-    assert "hold->policy" in names and not any("state_" in n for n in names), (names, g, unexplained)
+    assert "hold->policy" in names and fx.unexplained_state_transitions(names, unexplained) == [], \
+        (names, g, unexplained)  # item 458: an explained entry refusal is allowed
     # Item 289: a fault step is allowed only when the robot's own publish gap explains it (loaded host), never on
     # fresh frames; a strict == {} failed under load although the gate was right (notes/288).
     assert set(g["fault_steps"]) <= {"state_stale"}, g

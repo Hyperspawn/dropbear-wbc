@@ -185,3 +185,21 @@ def unexplained_state_faults(steps_path, pub_t, max_age_s=0.030, step_dt=0.020):
             bad.append({"t": rec["t"], "tick": k, "fault": rec["state_fault"], "robot_gap_ms": 1e3 * gap,
                         "runner_read_late_ms": 1e3 * read_late, "state_age_ms": age_ms})
     return bad
+
+
+def unexplained_state_transitions(names, unexplained):
+    """Transitions naming a state-gate fault that a loaded host does not excuse (item 458).
+
+    A ``hold->policy refused(state_stale)`` entry is the gate refusing POLICY entry on a stale sample; under host load
+    the fake robot can miss its period at exactly the entry step (1/6 runs at 64 busy loops). It is excused only when
+    every fault step is explained by a robot publish gap (``unexplained == []``, same rule as items 288-289) and a later
+    ``hold->policy`` accept follows it. Any other ``state_`` transition (a POLICY trip, another fault, a refusal that
+    is never followed by entry) is returned and fails the caller."""
+    bad = []
+    for i, n in enumerate(names):
+        if 'state_' not in n:
+            continue
+        if n == 'hold->policy refused(state_stale)' and not unexplained and 'hold->policy' in names[i + 1:]:
+            continue
+        bad.append(n)
+    return bad

@@ -109,12 +109,14 @@ def test_runner_non_same_host_stamp_warns_and_gates_on_ticks(tmp_path, capsys, c
     assert warned is (not expect_stamp_age), out[-2000:]
     assert s["state_gate"]["stamp_age"] is expect_stamp_age, s["state_gate"]
     names = [t["transition"] for t in s["transitions"]]
-    # a foreign stamp must neither trip state_stale (seconds of fake age) nor block the policy
-    assert "hold->policy" in names and not any("state_" in n for n in names), names
+    unexplained = fx.unexplained_state_faults(tmp_path / "steps.jsonl", robot.pub_t)
+    # a foreign stamp must neither trip state_stale (seconds of fake age) nor block the policy; item 458: an entry
+    # refusal on a robot publish gap (loaded host) is allowed only when the gap explains it and entry follows.
+    assert "hold->policy" in names and fx.unexplained_state_transitions(names, unexplained) == [], (names, unexplained)
     # Item 288: a loaded host may stall the fake robot past 30 ms (1/6 concurrent runs got {'state_stale': 2}); such
     # faults are real and stay sub-grace. Every fault step must be explained by a robot publish gap.
     assert set(s["state_gate"]["fault_steps"]) <= {"state_stale"}, s["state_gate"]
-    assert fx.unexplained_state_faults(tmp_path / "steps.jsonl", robot.pub_t) == [], s["state_gate"]
+    assert unexplained == [], (s["state_gate"], unexplained)
 
 
 def test_publisher_stall_faults_are_attributed_not_hidden(tmp_path):
@@ -139,3 +141,17 @@ def test_clock_tick_skips_instead_of_trailing():
     assert _clock_tick(10.0, 10.0019) == 1
     assert _clock_tick(10.0, 10.002) == 2
     assert _clock_tick(10.0, 10.015) == 8  # 13 ms late after tick 2: skips 3..7, no lag vs the wall clock
+
+def test_unexplained_state_transitions_excuses_only_explained_entry_refusal():
+    """Item 458: an explained hold->policy refused(state_stale) followed by entry passes; anything else fails."""
+    ok = ["passive->move_to_default", "move_to_default->hold", "hold->policy refused(state_stale)", "hold->policy"]
+    assert fx.unexplained_state_transitions(ok, []) == []
+    # the same refusal with an unexplained fault step, or never followed by entry, fails
+    assert fx.unexplained_state_transitions(ok, [123]) == ["hold->policy refused(state_stale)"]
+    assert fx.unexplained_state_transitions(ok[:3], []) == ["hold->policy refused(state_stale)"]
+    # trips and other faults are never excused
+    trip = ok + ["policy->passive(state_stale)"]
+    assert fx.unexplained_state_transitions(trip, []) == ["policy->passive(state_stale)"]
+    other = ["hold->policy refused(state_tick_regressed)", "hold->policy"]
+    assert fx.unexplained_state_transitions(other, []) == ["hold->policy refused(state_tick_regressed)"]
+    assert fx.unexplained_state_transitions(["hold->policy"], []) == []
