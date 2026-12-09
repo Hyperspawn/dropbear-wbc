@@ -105,14 +105,28 @@ def test_policy_state_trips_too():
 
 
 def test_never_reporting_source_is_not_tripped():
-    """Legacy logs / mode-less sources: mode stays 0 everywhere. The FSM gate stays quiet (item-156 runner gate owns it)."""
+    """Legacy logs / mode-less sources: mode stays 0 everywhere. The FSM gate never trips (item-156 runner gate owns
+    it); since item 462 the entry is refused (motor_mode_off) unless motor_mode_entry_gate is off."""
     c = _ctrl()
+    res = _run(c, [np.zeros(N)] * 80)
+    assert res[-1][0] == FsmState.PASSIVE and c.latched is None and not c.trips
+    assert c.refused[-1]["reason"] == "motor_mode_off" and c.refused[-1]["motors_off"] == N
+    c = _ctrl(motor_mode_entry_gate=False)
     res = _run(c, [np.zeros(N)] * 80)
     assert res[-1][0] == FsmState.HOLD and c.latched is None
 
 
-def test_partial_arm_trips_after_timeout():
+def test_partial_arm_entry_refused():
+    """Item 462: no arm block, right leg at mode 0 -> entry refused, nothing latched."""
     c = _ctrl(motor_mode_arm_timeout_s=0.5)
+    m = ONES.copy(); m[6:12] = 0
+    res = _run(c, [m] * 60)
+    assert all(s == FsmState.PASSIVE for s, _ in res) and c.latched is None
+    assert c.refused[-1]["reason"] == "motor_mode_off" and c.refused[-1]["motors_off"] == 6
+
+
+def test_partial_arm_trips_after_timeout():
+    c = _ctrl(motor_mode_arm_timeout_s=0.5, motor_mode_entry_gate=False)
     m = ONES.copy(); m[6:12] = 0  # right leg never armed
     res = _run(c, [m] * 60)
     k = next(i for i, (s, _) in enumerate(res) if s == FsmState.PASSIVE and i > 0)

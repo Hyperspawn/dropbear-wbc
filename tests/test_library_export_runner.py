@@ -78,6 +78,7 @@ def _state_on_reference(npz: Path, k: int, tick: int):
     st.motor = MotorStateBlock.zeros(motors.NUM_MOTORS)
     st.motor.q[:] = f32(d["joint_pos"][k, ids])
     st.motor.dq[:] = f32(d["joint_vel"][k, ids])
+    st.motor.mode[:] = 1  # armed (item 462 motor-mode entry gate)
     st.sim = SimState(time_s=k * 0.02, root_pos_w=f32(d["body_pos_w"][k, r]), root_quat_w=f32(q),
                       root_lin_vel_w=f32(d["body_lin_vel_w"][k, r]), root_ang_vel_w=f32(d["body_ang_vel_w"][k, r]))
     return st

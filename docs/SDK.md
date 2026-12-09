@@ -258,6 +258,13 @@ No effect while the producer sends no `arm`.
 refusals with the same requested state, reason, latch and wire arm, with no accepted transition or latch change in between,
 extend one entry (`t` = first, `t_last`, `count`); `motor_mode_gate.refusal_count` is the total. A never-armed run with the
 default `--arm-wait-s 10` logs 1 entry instead of 501.
+*Item 462:* with `fsm.motor_mode_entry_gate` (default on, needs `motor_mode_gate`) a LowState **without** `arm` and any
+gated motor at `mode != 1` refuses MoveToDefault / Hold / Policy entry (`motor_mode_off`, `refused` entry with
+`motors_off`); the runner retries the scheduled MoveToDefault on it for `--arm-wait-s` like `arm_not_armed`. Before, a
+disarmed producer without an arm record (all modes 0) was entered at `--passive-s` and nothing tripped
+(`motor_mode_arm_timeout_s` needs one mode-1 motor), so the arm landing later stepped the joints to the hold pose. With
+`arm` present the item 453 gate decides. Mode-less sources (all modes 0 forever) need `--no-motor-mode-fsm-gate` or
+`fsm.motor_mode_entry_gate: false`; they already fail the item-156 run gate.
 
 ### 6.2 Clocks, rates and logs
 

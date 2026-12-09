@@ -36,7 +36,7 @@ def test_request_and_motor_mode_trip_in_same_step_keep_both():
     c = _hold_ctrl(motor_mode_grace_steps=0)
     c.step(_st(0), 0.0)                       # Passive, all motors armed (mode 1)
     st = _st(1, mode=0)                       # every motor drops out of mode 1 on the request step
-    assert c.request(FsmState.MOVE_TO_DEFAULT, st, DT)
+    assert c.request(FsmState.MOVE_TO_DEFAULT, _st(1), DT)  # request sees the last armed sample (item 462 gate)
     _, info = c.step(st, DT)
     assert c.state == FsmState.PASSIVE
     assert info.transitions[0] == "passive->move_to_default"

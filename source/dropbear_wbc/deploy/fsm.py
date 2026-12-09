@@ -453,8 +453,9 @@ class DeployController:
     def request(self, new: FsmState, low_state: LowState, t: float, state_age_s: float | None = None) -> bool:
         """Enter ``new`` (runs its ``enter`` logic). Returns ``False`` when ``POLICY`` is refused by the IMU gate, the
         optional motor-tau gate (item 314), the state freshness gate or the tilt check (``bad_orientation``, item 275),
-        or (for any non-Passive state) by the motor-mode latch or the arm entry gate (``arm_not_armed``, item 453:
-        ``LowState.arm`` present with ``armed`` != 1 or nonce 0); the state is then unchanged.
+        or (for any non-Passive state) by the motor-mode latch, the arm entry gate (``arm_not_armed``, item 453:
+        ``LowState.arm`` present with ``armed`` != 1 or nonce 0) or the motor-mode entry gate (``motor_mode_off``,
+        item 462: no ``arm`` block and a gated motor reports mode != 1); the state is then unchanged.
 
         Every transition (including refusals) is reported in the next step's ``StepInfo.transitions`` in order, so a
         request followed by a trip in the same step keeps both. An IMU refusal reports
@@ -477,6 +478,20 @@ class DeployController:
                 self._pending.append(f"{self.state.value}->{new.value}(refused:arm_not_armed)")
             self._last_refusal = "arm_not_armed"
             return False
+        if (new != FsmState.PASSIVE and arm is None and self.cfg.fsm.motor_mode_gate
+                and self.cfg.fsm.motor_mode_entry_gate):
+            # item 462: no HAL arm record; the motor modes are the only arm signal. Never start sending targets while a
+            # gated motor reports it is not following LowCmd (disarmed bridge / HAL: all modes 0).
+            mode = np.asarray(low_state.motor.mode).reshape(-1)
+            off = (np.ones(motors.NUM_MOTORS, bool) if mode.shape[0] != motors.NUM_MOTORS
+                   else self._mode_mask & (mode != MotorMode.ENABLE))
+            if np.any(off):
+                self._log_refusal(t, {"requested": new.value, "latched": None, "reason": "motor_mode_off",
+                                      "motors_off": int(np.count_nonzero(off))})
+                if self._last_refusal != "motor_mode_off":
+                    self._pending.append(f"{self.state.value}->{new.value}(refused:motor_mode_off)")
+                self._last_refusal = "motor_mode_off"
+                return False
         if new == FsmState.POLICY:
             fault, _ = self.observe_imu(low_state, t)
             if fault is None:

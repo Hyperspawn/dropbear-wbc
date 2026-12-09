@@ -122,12 +122,15 @@ def write_contract_npz(path: Path) -> dict[str, np.ndarray]:
 def low_state(tick: int, q: np.ndarray | None = None, quat_wxyz=(1.0, 0.0, 0.0, 0.0), gyro=(0.0, 0.0, 0.0),
               sim: bool = True, imu_valid: int = 1, imu_age_us: int = 0,
               motor_tau_valid: int | np.ndarray | None = None,
-              motor_age_us: int | np.ndarray | None = None) -> LowState:
+              motor_age_us: int | np.ndarray | None = None, motor_mode: int = 1) -> LowState:
     st = LowState(tick=tick, stamp_ns=0)
     st.imu = IMUState(quat_wxyz=np.asarray(quat_wxyz, np.float32), gyro=np.asarray(gyro, np.float32),
                       accel=np.array([0, 0, 9.81], np.float32), rpy=np.zeros(3, np.float32),
                       valid=imu_valid, age_us=imu_age_us)
     st.motor = MotorStateBlock.zeros(22)
+    # Item 462: every motor reports mode 1 (armed, following LowCmd) by default, like an armed bridge / HAL; the FSM
+    # refuses MoveToDefault / Hold / Policy entry (motor_mode_off) on a no-arm-block state with a gated motor at mode 0.
+    st.motor.mode[:] = np.uint8(motor_mode)
     if q is not None:
         st.motor.q[:] = np.asarray(q, np.float32)
     # Item 314: optional motor tau health. Default leaves zeros() (tau_valid=1, age UNKNOWN) so existing

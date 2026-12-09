@@ -33,7 +33,8 @@ then MoveToDefault -> Hold. The runner never enters Policy again after a re-arm.
 deleted unused.
 
 Scheduled transitions (item 455): the MoveToDefault entry at ``--passive-s`` is retried every control step while the FSM
-refuses it with ``arm_not_armed`` (``LowState.arm`` present, HAL not armed yet), for at most ``--arm-wait-s`` controller
+refuses it with ``arm_not_armed`` (``LowState.arm`` present, HAL not armed yet) or ``motor_mode_off`` (no ``arm`` block, a
+gated motor not at mode 1 yet, item 462), for at most ``--arm-wait-s`` controller
 seconds after the scheduled time; a late entry shifts the Policy entry by the same delay (full ``--move-s`` +
 ``--hold-s``). Any other refusal (a motor-mode latch: only an operator re-arm clears it) is not retried. A scheduled
 MoveToDefault or Policy entry that came due and was never accepted makes an otherwise ``executed`` run ``failed``
@@ -111,7 +112,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--move-s", type=float, default=None, help="override MoveToDefault duration [s]")
     ap.add_argument("--arm-wait-s", type=float, default=10.0,
                     help="item 455: retry the scheduled MoveToDefault entry every step while it is refused with "
-                         "arm_not_armed (HAL arm not landed yet), for at most this many controller seconds after "
+                         "arm_not_armed (HAL arm not landed yet) or motor_mode_off (no arm block, a motor not at "
+                         "mode 1 yet, item 462), for at most this many controller seconds after "
                          "--passive-s; then give up and fail the run (0 = no retry)")
     ap.add_argument("--no-bad-orientation", action="store_true", help="disable Policy->Passive tilt check")
     ap.add_argument("--imu-max-age-ms", type=float, default=None,
@@ -693,16 +695,16 @@ def main(argv=None) -> int:
                     ent["refusals"][why] = ent["refusals"].get(why, 0) + 1
                     if ent["first_refusal_t"] is None:
                         ent["first_refusal_t"] = t
-                    # Only "HAL not armed yet" is waited for. A latch needs an operator re-arm (request_rearm then
-                    # enters MoveToDefault itself); retrying it would never clear it and an unknown refusal is not ours
-                    # to override.
-                    if why != "arm_not_armed":
+                    # Only "HAL not armed yet" (arm record or, without one, motor modes; item 462) is waited for.
+                    # A latch needs an operator re-arm (request_rearm then enters MoveToDefault itself); retrying it
+                    # would never clear it and an unknown refusal is not ours to override.
+                    if why not in ("arm_not_armed", "motor_mode_off"):
                         ent["outcome"] = f"abandoned:{why}"
                         seq_i += 1
                     elif t - ent["t_sched"] >= args.arm_wait_s:
                         ent["outcome"] = "abandoned:arm_wait_timeout"
                         seq_i += 1
-                        print(f"[runner] FAIL: t={t:6.3f}s scheduled {ent['state']} still refused (arm_not_armed) "
+                        print(f"[runner] FAIL: t={t:6.3f}s scheduled {ent['state']} still refused ({why}) "
                               f"{t - ent['t_sched']:.3f} s after its time (--arm-wait-s {args.arm_wait_s}); staying "
                               "Passive, the run will fail", flush=True)
             if policy_at is not None and t >= policy_at and ctrl.state == FsmState.HOLD:

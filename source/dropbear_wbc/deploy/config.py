@@ -230,6 +230,13 @@ class FsmCfg:
             Before, such a request was accepted and the FSM streamed targets into a disarmed group: no motor-mode
             trip when modes never read 1, none at all when stale modes read 1. No effect without an ``arm`` block.
             Default on.
+        motor_mode_entry_gate: item 462 (needs ``motor_mode_gate``). ``request`` of MoveToDefault / Hold / Policy is
+            refused (``motor_mode_off``, state unchanged, logged in ``refused`` with ``motors_off``) while the LowState
+            carries no ``arm`` block and any gated motor reports mode != 1. Before, a disarmed producer (all modes 0)
+            was entered and streamed targets: ``motor_mode_arm_timeout_s`` needs one mode-1 motor, so nothing tripped,
+            and an arm landing later snapped the robot to the target. With ``arm`` present ``arm_entry_gate`` decides.
+            A source that never reports mode 1 needs ``motor_mode_gate`` off (it already fails the item-156 run
+            gate). Default on.
         motor_tau_gate: optional POLICY gate on ``LowState.motor.tau_valid`` / ``age_us`` (item 314, follow-up of
             item 85). When on, refuse ``POLICY`` and leave it for ``PASSIVE`` in the same step when more than
             ``motor_tau_max_bad`` gated slots are railed (``tau_valid != 1``) or stale (``age_us`` unknown /
@@ -281,6 +288,7 @@ class FsmCfg:
     rearm_require_arm_nonce: bool = False
     arm_lost_gate: bool = True
     arm_entry_gate: bool = True
+    motor_mode_entry_gate: bool = True
     motor_tau_gate: bool = False
     motor_tau_max_age_s: float | None = 0.060
     motor_tau_max_bad: int = 0
@@ -722,6 +730,8 @@ def _fsm_from(d: dict | None) -> FsmCfg:
         fsm.arm_lost_gate = bool(d["arm_lost_gate"])
     if "arm_entry_gate" in d:
         fsm.arm_entry_gate = bool(d["arm_entry_gate"])
+    if "motor_mode_entry_gate" in d:
+        fsm.motor_mode_entry_gate = bool(d["motor_mode_entry_gate"])
     if "rearm_require_arm_nonce" in d:
         fsm.rearm_require_arm_nonce = bool(d["rearm_require_arm_nonce"])
     if "motor_mode_arm_timeout_s" in d:

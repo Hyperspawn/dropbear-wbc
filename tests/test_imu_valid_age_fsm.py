@@ -188,7 +188,9 @@ def test_frozen_detector_optional():
 def test_gate_disable_restores_legacy_behaviour():
     ctrl, _ = _ctrl(imu_gate=False)
     t = _to_hold(ctrl)
-    assert ctrl.request(FsmState.POLICY, LowState(tick=10), t)
+    st = LowState(tick=10)
+    st.motor.mode[:] = 1  # armed: only the IMU gate is under test (item 462 refuses mode-0 entry)
+    assert ctrl.request(FsmState.POLICY, st, t)
 
 
 def test_fsm_yaml_keys():
