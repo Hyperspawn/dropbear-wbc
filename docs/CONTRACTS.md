@@ -746,11 +746,16 @@ needs these details to interoperate. They are additive; nothing above changes.
   - *Added for item 413:* optional top-level `arm{nonce, armed}` (`ArmState`): `nonce` = uint32 the HAL accepted in its
     last `arm(nonce)` (0 = never armed), `armed` = 1 while that arm holds (0 after disarm / latched group fault).
     The deploy FSM's operator re-arm (item 201) requires `armed == 1`, `nonce` equal to the operator's nonce and
-    different from the nonce armed when the L4 trip latched. Absent (pre-413 sender, Newton bridge) decodes as `None`;
+    different from the nonce armed when the L4 trip latched. Absent (pre-413 sender, Newton bridge without
+    `--arm-file` / `--arm-nonce`) decodes as `None`;
     the key is omitted when `None`, so legacy bytes are unchanged. Schema string stays `dropbear_hg-v1`.
   - *Item 452:* while MoveToDefault / Hold / Policy run, an `arm` record seen with `armed == 1` that then reports
     `armed == 0`, another `nonce`, or is no longer sent latches PASSIVE (`arm_lost` / `arm_nonce_changed` /
     `arm_block_missing`, `fsm.arm_lost_gate`). Producers must keep sending the block once they started.
+  - *Item 451:* sim producer: `newton_bridge --arm-file PATH` (`dropbear_wbc.sdk.sim_arm.SimArm`) starts at
+    `{0, 0}`, takes operator `arm N` / `disarm`, echoes the accepted nonce + `armed`, refuses `arm` while armed
+    (`already_armed`), keeps the nonce on disarm, and while disarmed ignores LowCmd (damping) and reports every motor
+    `mode 0`. The firmware `ID_ARM_REQ` (item 161) should match these rules or this section must change.
 - **CRC.** Unitree's `crc32_core` is applied to the canonical bytes (`<I tick`, `<q stamp_ns`, then every
   array in field order), read as little-endian uint32 words. Patch 0004 appends `<II imu.valid imu.age_us` after
   `imu.rpy`; item 85 appends motor `tau_valid` (uint8×N) then `age_us` (uint32×N) after the motor field arrays

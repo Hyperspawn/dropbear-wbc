@@ -1,0 +1,109 @@
+"""Robot-side arm record for sim2sim producers: the ``arm(nonce)`` / ``disarm()`` op behind ``LowState.arm`` (item 451).
+
+The real HAL reports its own arm in ``LowState.arm`` (item 413, ``ArmState{nonce, armed}``): the uint32 nonce it accepted
+in its last ``arm(nonce)`` and whether that arm still holds. The firmware side (``ID_ARM_REQ``, item 161) is not built
+yet. This module gives the Newton bridge (``tools/newton_bridge.py --arm-file``) the same record so the deploy FSM's
+nonce checks (``policy_runner --rearm-require-arm-nonce``, item 413; ``arm_entry_gate`` 453; ``arm_lost_gate`` 452) run
+end to end in sim2sim instead of only against hand-set test values.
+
+Semantics (sim choice; the firmware must confirm or change them, notes/451):
+    * start: ``nonce 0, armed 0`` (power-on, never armed) unless the producer starts armed with a given nonce.
+    * ``arm(n)``: ``n`` must be an int in 1..0xFFFFFFFF (``nonce_invalid``); refused while armed (``already_armed``:
+      a nonce change under an active arm would be an ``arm_nonce_changed`` trip, so the operator disarms first).
+      Accepted: ``nonce = n, armed = 1``. Reusing an old nonce is accepted here; rejecting it is the FSM's job
+      (``nonce_reused`` / ``nonce_stale``), so sim2sim can exercise those refusals.
+    * ``disarm()``: ``armed = 0``, the nonce is kept (the FSM compares it with the trip nonce). Disarming a disarmed
+      record is a no-op that is still logged.
+    * While not armed the producer must not follow LowCmd and must report every motor ``mode 0`` (``follows``; the
+      bridge holds damping, which publishes mode 0).
+
+Operator mailbox (``take_arm_requests``): a newline-terminated text file, one request per line: ``arm N``, ``N`` (=
+``arm N``) or ``disarm``; decimal or ``0x`` hex. The producer deletes the file when it takes it, so every write is
+one batch of requests (same convention as ``policy_runner --rearm-file``). A line that does not parse is logged as a
+refused ``bad_request``.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from .types import ArmState
+
+NONCE_MAX = 0xFFFFFFFF
+
+
+class SimArm:
+    """HAL arm record of a simulated robot. ``events`` logs every request (accepted or refused)."""
+
+    def __init__(self, nonce: int = 0, armed: bool = False):
+        self.nonce = 0
+        self.armed = 0
+        self.events: list[dict] = []
+        if armed:
+            ok, why = self.arm(nonce, tick=0, source="start")
+            if not ok:
+                raise ValueError(f"start arm nonce {nonce!r}: {why}")
+
+    def state(self) -> ArmState:
+        """The ``LowState.arm`` block to publish now."""
+        return ArmState(nonce=int(self.nonce), armed=int(self.armed))
+
+    @property
+    def follows(self) -> bool:
+        """True while armed: the producer applies LowCmd and reports the commanded motor modes."""
+        return self.armed == 1
+
+    def _log(self, tick: int, op: str, nonce, ok: bool, reason: str, source: str) -> tuple[bool, str]:
+        self.events.append({"tick": int(tick), "op": op, "nonce": nonce, "ok": ok, "reason": reason, "source": source,
+                            "after": self.state().to_wire()})
+        return ok, reason
+
+    def arm(self, nonce, tick: int = 0, source: str = "api") -> tuple[bool, str]:
+        """HAL ``arm(nonce)``. Returns ``(ok, reason)``; ``reason`` is ``"armed"`` when accepted."""
+        is_int = isinstance(nonce, (int, np.integer)) and not isinstance(nonce, bool)
+        if not is_int or not 0 < int(nonce) <= NONCE_MAX:
+            return self._log(tick, "arm", nonce if is_int else repr(nonce), False, "nonce_invalid", source)
+        if self.armed:
+            return self._log(tick, "arm", int(nonce), False, "already_armed", source)
+        self.nonce, self.armed = int(nonce), 1
+        return self._log(tick, "arm", int(nonce), True, "armed", source)
+
+    def disarm(self, tick: int = 0, source: str = "api") -> tuple[bool, str]:
+        """HAL ``disarm()``: ``armed = 0``, nonce kept."""
+        was = self.armed
+        self.armed = 0
+        return self._log(tick, "disarm", None, True, "disarmed" if was else "not_armed", source)
+
+    def apply_request(self, line: str, tick: int = 0, source: str = "file") -> tuple[bool, str]:
+        """Apply one mailbox line (``arm N`` / ``N`` / ``disarm``)."""
+        words = line.strip().lower().split()
+        if words == ["disarm"]:
+            return self.disarm(tick, source)
+        if len(words) == 2 and words[0] == "arm":
+            words = words[1:]
+        if len(words) == 1:
+            try:
+                return self.arm(int(words[0], 0), tick, source)
+            except ValueError:
+                pass
+        return self._log(tick, "bad_request", line.strip(), False, "bad_request", source)
+
+    def report(self) -> dict:
+        return {"final": self.state().to_wire(), "events": list(self.events)}
+
+
+def take_arm_requests(path: Path) -> list[str]:
+    """Consume the operator arm mailbox: ``[]`` when absent or not yet newline-terminated (still being written),
+    else delete the file and return its non-empty lines in order."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    if not text.endswith("\n"):
+        return []
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+    return [ln for ln in text.splitlines() if ln.strip()]

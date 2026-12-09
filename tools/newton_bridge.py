@@ -33,6 +33,12 @@ Measured-sensor sim2sim (ages at policy rate; see ``--sensor-profile``)::
         --report logs/sdk_bridge/bridge_motion_mode.json
     # or --sensor-profile center_0010 for the Dropbear-0010 FS/LSB set
     # add --sensor-map final_2026_11_27 for the per-motor motion-mode q quantum (V4.4 slots 3.835e-4 rad)
+
+HAL arm record (item 451): ``--arm-file PATH`` publishes ``LowState.arm`` (``ArmState{nonce, armed}``, item 413) like
+the real HAL. The bridge starts disarmed (``nonce 0, armed 0``; ``--arm-nonce N`` starts armed with N). The operator
+writes ``arm N`` / ``N`` / ``disarm`` lines to PATH (``echo 'arm 7' > PATH``; the bridge deletes it when taken, see
+``dropbear_wbc.sdk.sim_arm``). While disarmed the bridge ignores LowCmd, holds damping and reports every motor mode 0;
+after ``arm N`` the next LowCmd is followed again. With it ``policy_runner --rearm-require-arm-nonce`` works in sim2sim.
 """
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ import numpy as np  # noqa: E402
 
 from dropbear_wbc.newton_sim.gpu_lock import GpuLock  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
+from dropbear_wbc.sdk.sim_arm import SimArm, take_arm_requests  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.types import LowCmd, LowState, MotorMode  # noqa: E402
 
@@ -121,6 +128,11 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="only for pure-CPU runs: --device cpu --mujoco-cpu with CUDA_VISIBLE_DEVICES=-1")
     ap.add_argument("--gpu-lock-held", action="store_true",
                     help="the caller (tools/gpu_lock_run.py) already holds .locks/gpu.lock; do not acquire it again")
+    ap.add_argument("--arm-file", type=Path, default=None,
+                    help="item 451: publish LowState.arm and take operator 'arm N' / 'disarm' lines from this file "
+                         "(start disarmed unless --arm-nonce)")
+    ap.add_argument("--arm-nonce", type=lambda v: int(v, 0), default=None,
+                    help="item 451: publish LowState.arm, armed from the start with this nonce (1..0xFFFFFFFF)")
     from dropbear_wbc.newton_sim.sensor_model import PROFILES as _SENSOR_PROFILES
     _profiles = sorted(_SENSOR_PROFILES)
     ap.add_argument("--sensor-profile", default=None, choices=_profiles, metavar="NAME",
@@ -152,6 +164,8 @@ def parse_args(argv=None) -> argparse.Namespace:
         err = bridge_sensor_tick_error(args.sim_dt, args.substeps, args.sensor_policy_hz)
         if err:
             ap.error(err)
+    if args.arm_nonce is not None and not 0 < args.arm_nonce <= 0xFFFFFFFF:
+        ap.error(f"--arm-nonce {args.arm_nonce} is not in 1..0xFFFFFFFF")
     if args.sensor_map is not None:
         if args.sensor_profile is None:
             ap.error("--sensor-map requires --sensor-profile")
@@ -295,6 +309,39 @@ def main(argv=None) -> int:
         damping = True
         plant.set_motor_command(cur["q"], cur["dq"], cur["tau"], cur["kp"], cur["kd"], cur["mode"])
         r0 = plant.initial_readout()
+        # Item 451: HAL arm record (None = no LowState.arm block, pre-451 behaviour).
+        sim_arm = None
+        if args.arm_file is not None or args.arm_nonce is not None:
+            sim_arm = SimArm(args.arm_nonce or 0, armed=args.arm_nonce is not None)
+            report["arm"] = {"file": str(args.arm_file) if args.arm_file else None, "start_nonce": args.arm_nonce}
+        cmds_ignored_disarmed = 0
+
+        def enter_damping() -> None:
+            """Stop following LowCmd: kp 0, damping kd, published mode 0 (watchdog, item 451 disarm)."""
+            nonlocal damping
+            damping = True
+            ramp.cancel()
+            cur.update(kp=np.zeros(n), kd=damping_kd.copy(), tau=np.zeros(n), dq=np.zeros(n),
+                       mode=np.ones(n, np.int32))
+            plant.set_motor_command(cur["q"], cur["dq"], cur["tau"], cur["kp"], cur["kd"], cur["mode"])
+
+        def poll_arm(tick: int) -> None:
+            """Item 451: apply the operator's arm mailbox; a disarm drops the plant into damping at once."""
+            if sim_arm is None or args.arm_file is None:
+                return
+            for line in take_arm_requests(args.arm_file):
+                was = sim_arm.follows
+                ok, why = sim_arm.apply_request(line, tick)
+                print(f"[bridge] arm request {line.strip()!r} at tick {tick}: {why} -> "
+                      f"nonce={sim_arm.nonce} armed={sim_arm.armed}", flush=True)
+                if was and not sim_arm.follows and not damping:
+                    enter_damping()
+
+        def lowstate(r, mode_now) -> LowState:
+            st = asm.build(r, mode_now)
+            if sim_arm is not None:
+                st.arm = sim_arm.state()
+            return st
         from dropbear_wbc.sdk.target_ramp import TargetRamp
 
         ramp = TargetRamp.from_ms(args.target_ramp_ms, tick_dt)
@@ -306,7 +353,8 @@ def main(argv=None) -> int:
             print("[bridge] paused: waiting for the first LowCmd", flush=True)
             t_wait = time.perf_counter()
             while first_cmd is None and not stop["flag"]:
-                pub.Write(asm.build(r0, published_mode(cur["mode"], True)))  # not following LowCmd yet
+                poll_arm(0)
+                pub.Write(lowstate(r0, published_mode(cur["mode"], True)))  # not following LowCmd yet
                 first_cmd = sub.Read(timeout=0.02)
                 if time.perf_counter() - t_wait > args.wait_timeout_s:
                     raise TimeoutError(f"no LowCmd within {args.wait_timeout_s} s")
@@ -326,8 +374,14 @@ def main(argv=None) -> int:
         lockstep_timeouts = 0
 
         def apply(cmd: LowCmd) -> None:
-            nonlocal damping, cmds_applied, last_cmd_tick, last_cmd_wall
+            nonlocal damping, cmds_applied, last_cmd_tick, last_cmd_wall, cmds_ignored_disarmed
             now_ns = time.perf_counter_ns()
+            if sim_arm is not None and not sim_arm.follows:
+                # item 451: a disarmed HAL does not follow LowCmd; the client is alive (no watchdog), plant stays damped
+                cmds_ignored_disarmed += 1
+                last_cmd_tick = cmd.tick
+                last_cmd_wall = time.perf_counter()
+                return
             m = cmd.motor
             cur.update(q=m.q.astype(float), dq=m.dq.astype(float), tau=m.tau.astype(float), kp=m.kp.astype(float),
                        kd=m.kd.astype(float), mode=(m.mode != MotorMode.DISABLE).astype(np.int32))
@@ -355,15 +409,12 @@ def main(argv=None) -> int:
                 report["stopped_by"] = "max_wall_s"
                 break
             t_tick = time.perf_counter()
+            poll_arm(plant.tick)
             cmd = sub.Read(timeout=0.0)
             if cmd is not None:
                 apply(cmd)
             elif not damping and (time.perf_counter() - last_cmd_wall) * 1e3 > args.watchdog_ms:
-                damping = True
-                ramp.cancel()
-                cur.update(kp=np.zeros(n), kd=damping_kd.copy(), tau=np.zeros(n), dq=np.zeros(n),
-                           mode=np.ones(n, np.int32))
-                plant.set_motor_command(cur["q"], cur["dq"], cur["tau"], cur["kp"], cur["kd"], cur["mode"])
+                enter_damping()
                 watchdog_events.append({"tick": plant.tick, "time_s": plant.time_s,
                                         "silence_ms": (time.perf_counter() - last_cmd_wall) * 1e3,
                                         "recovered_tick": None})
@@ -378,12 +429,16 @@ def main(argv=None) -> int:
             step_ms.append((time.perf_counter() - a) * 1e3)
             if not (np.isfinite(r.motor_q).all() and np.isfinite(r.root_pos_w).all()):
                 raise FloatingPointError(f"non-finite plant state at tick {r.tick}")
-            pub.Write(asm.build(r, published_mode(cur["mode"], damping)))
+            pub.Write(lowstate(r, published_mode(cur["mode"], damping)))
             if trace is not None:
                 trace.add(r, time.perf_counter() - t_start, cur["q"], cur["kp"], cur["kd"], damping, last_cmd_tick)
             # Lockstep: block for the command computed from this tick, unless the watchdog already
-            # declared the client gone (damping), so a vanished client cannot stall the simulation.
-            if args.lockstep_ticks and r.tick % args.lockstep_ticks == 0 and not damping:
+            # declared the client gone (damping), so a vanished client cannot stall the simulation. Item 451: with an
+            # arm record, damping from a disarm (or an arm that no LowCmd has followed yet) keeps lockstep while the
+            # client still sends; only a silent client (watchdog window) releases it.
+            arm_alive = (sim_arm is not None and cmds_applied + cmds_ignored_disarmed > 0
+                         and (time.perf_counter() - last_cmd_wall) * 1e3 <= args.watchdog_ms)
+            if args.lockstep_ticks and r.tick % args.lockstep_ticks == 0 and (not damping or arm_alive):
                 deadline = time.perf_counter() + args.lockstep_timeout_ms * 1e-3
                 while True:
                     remaining = deadline - time.perf_counter()
@@ -412,12 +467,14 @@ def main(argv=None) -> int:
                 hz = (plant.tick - status_ticks0) / (now - status_t0)
                 print(f"[bridge] t_sim={plant.time_s:7.3f}s tick={plant.tick} {hz:6.1f} Hz "
                       f"RTF={hz * tick_dt:5.2f} root_z={r.root_pos_w[2]:+.3f} cmds={cmds_applied} "
-                      f"damping={damping}", flush=True)
+                      f"damping={damping}" + ("" if sim_arm is None else f" armed={sim_arm.armed}"), flush=True)
                 status_ticks0, status_t0 = plant.tick, now
                 next_status = now + args.status_every_s
 
         wall = time.perf_counter() - t_start
         tw = np.asarray(tick_wall) * 1e3
+        if sim_arm is not None:
+            report["arm"].update(sim_arm.report(), cmds_ignored_disarmed=cmds_ignored_disarmed)
         report.update({
             "status": "executed",
             "ticks": plant.tick, "sim_time_s": plant.time_s, "wall_s": wall,

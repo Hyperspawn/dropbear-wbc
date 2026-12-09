@@ -194,6 +194,7 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 | `--fixed-base`, `--hang-clearance M` | off, 0.30 | Hanging bench mode |
 | `--realtime` | off | Throttle to the wall clock. If the sim is slower, it runs flat out and reports RTF. |
 | `--lockstep-ticks N` | 0 | After every N-th tick, block until a LowCmd with `tick ≥` that tick arrives, up to `--lockstep-timeout-ms` (1000). This is deterministic sim2sim: use N = 10 for a 50 Hz policy at a 2 ms tick. The block is skipped once the watchdog has declared the client gone. |
+| `--arm-file PATH`, `--arm-nonce N` | off | *Item 451:* HAL arm record. Publishes `LowState.arm` (CONTRACTS 6.1). Starts disarmed (`nonce 0, armed 0`) unless `--arm-nonce N` (armed with N). The operator writes `arm N` / `N` / `disarm` lines to PATH (`echo 'arm 7' > PATH`; taken and deleted by the bridge). `arm` is refused while armed (`already_armed`) or for a nonce outside 1..0xFFFFFFFF; `disarm` keeps the nonce. While disarmed the bridge ignores LowCmd, holds damping and reports every motor `mode 0`; lockstep keeps blocking while the client still sends. Requests and results: report `arm.events`. |
 | `--duration S`, `--max-wall-s S` | 0 = forever | Simulated / wall-clock limit |
 | `--sim-dt`, `--substeps` | 0.002, 1 | Physics step; tick = `sim_dt × substeps` |
 | `--device`, `--mujoco-cpu`, `--no-graph` | `cuda:0`, off, off | Backend selection |
@@ -247,8 +248,8 @@ is one request, consumed (deleted) by the runner; a request present at start-up 
 `status: tripped` and lists `motor_mode_gate.trips` / `motor_mode_gate.rearms`. *Item 413:* when LowState carries
 `arm{nonce, armed}` (CONTRACTS 6.1), the request also needs `arm.armed == 1` (`not_rearmed`), `arm.nonce == NONCE`
 (`nonce_mismatch`) and a nonce other than the one armed at the trip (`nonce_stale`); each `rearms` entry records
-`wire_nonce` / `wire_armed` and each trip its `arm_nonce`. A producer without `arm` (Newton bridge today) keeps the
-mode 0 -> 1 inference; `--rearm-require-arm-nonce` (`fsm.rearm_require_arm_nonce`) refuses that (`arm_nonce_unknown`).
+`wire_nonce` / `wire_armed` and each trip its `arm_nonce`. A producer without `arm` (Newton bridge without
+`--arm-file` / `--arm-nonce`, FakeRobot default, legacy HAL) keeps the mode 0 -> 1 inference; `--rearm-require-arm-nonce` (`fsm.rearm_require_arm_nonce`) refuses that (`arm_nonce_unknown`).
 *Item 452:* with `fsm.arm_lost_gate` (default on, needs `motor_mode_gate`) an `arm` record seen armed that reports
 `armed` 0 (`arm_lost`), another nonce while armed (`arm_nonce_changed`) or disappears (`arm_block_missing`) during
 MoveToDefault / Hold / Policy latches PASSIVE on that step like an L4 trip (no grace); a motor-mode trip in the same step wins.
