@@ -756,6 +756,16 @@ needs these details to interoperate. They are additive; nothing above changes.
     `{0, 0}`, takes operator `arm N` / `disarm`, echoes the accepted nonce + `armed`, refuses `arm` while armed
     (`already_armed`), keeps the nonce on disarm, and while disarmed ignores LowCmd (damping) and reports every motor
     `mode 0`. The firmware `ID_ARM_REQ` (item 161) should match these rules or this section must change.
+  - *Item 465:* `motor.mode` (and `neck.mode`) is the HAL's per-motor "enabled and following LowCmd" flag, not a
+    torque or gain flag. The HAL reports 1 for a slot as soon as it is armed (when it sends an `arm` block: `armed == 1`)
+    and applying LowCmd `mode 1` on that slot, for any kp/kd, including the runner's Passive commands
+    (`mode 1, kp 0, kd = passive_kd`) sent before any entry. It reports 0 while disarmed, on its comm watchdog, on
+    a latched or motor fault, before the first followed LowCmd, and for LowCmd `mode 0`. Reason: MoveToDefault / Hold /
+    Policy entry needs every gated motor at 1 (`motor_mode_off`, items 462/464), and the Passive commands carry
+    kp 0, so a HAL that reports 1 only once kp > 0 never gets entered: the runner stays Passive, retries until
+    `--arm-wait-s` and fails (`abandoned:arm_wait_timeout`, no trip; `tests/test_hal_mode_contract.py`). The Newton
+    bridge implements this rule (`newton_bridge.published_mode`). Firmware: no `dropbear_hg-v1` LowState producer
+    exists yet (neck/leg sketches up to local 044198a), so the HAL written for item 161 must follow this rule.
 - **CRC.** Unitree's `crc32_core` is applied to the canonical bytes (`<I tick`, `<q stamp_ns`, then every
   array in field order), read as little-endian uint32 words. Patch 0004 appends `<II imu.valid imu.age_us` after
   `imu.rpy`; item 85 appends motor `tau_valid` (uint8×N) then `age_us` (uint32×N) after the motor field arrays

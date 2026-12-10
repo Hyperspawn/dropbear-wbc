@@ -874,7 +874,8 @@ def main(argv=None) -> int:
         if not mode_ok:
             summary["error"] = (
                 "LowState.motor.mode never reached ENABLE=1; robot side never armed or every LowCmd was "
-                "refused (e.g. hold_kd > motion-mode kd field 5 — notes/46 F1 / item 156). "
+                "refused (e.g. hold_kd > motion-mode kd field 5 — notes/46 F1 / item 156), or the HAL reports mode 1 only "
+                "while kp > 0 (Passive is sent as mode 1, kp 0; it must already report 1, CONTRACTS 6.1 item 465). "
                 f"motor_mode_max={motor_mode_max}, steps={steps}. Pass --no-motor-mode-gate to bypass."
             )
             print(f"[runner] FAIL: {summary['error']}", flush=True)

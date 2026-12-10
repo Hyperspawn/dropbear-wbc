@@ -123,7 +123,7 @@ docstrings are authoritative.
 | (none) | `imu.valid` (uint8 on the wire as a msgpack int; key `valid`) | *Added by local patch 0004 (item 137).* 1 = a live, configured IMU sample; 0 = no / dead / unconfigured IMU. A default `IMUState()` is **0**: its identity quaternion is a placeholder. The Newton bridge always sends 1. A message without the key (pre-0004 sender) decodes as 0 and its CRC is checked over the legacy canonical bytes. |
 | (none) | `imu.age_us` (uint32, key `age_us`) | *Patch 0004.* Producer's estimate of IMU sample time -> LowState publish [µs]; `0xFFFFFFFF` = unknown (default; treated as stale). Bridge: 0 without `--sensor-profile`, else the sensor model's modelled lag plus the policy-gate hold. Robot HAL (not written): DBI frame sample stamp mapped through the item-39 clock map, or host arrival time as a lower bound. CRC: appended after `rpy` as `<II valid age_us`. |
 | `motor_state[35]` of `MotorState_` | `motor` block, 22 slots | Motor-contract order. Alias `state.motor_state[i].q`. |
-| `MotorState_.mode` | `motor.mode` (uint8) | Echo of the applied command mode. |
+| `MotorState_.mode` | `motor.mode` (uint8) | Echo of the applied command mode: 1 while the motor is enabled and following LowCmd `mode 1`, for any kp/kd (also kp 0 Passive); 0 while disarmed, on watchdog/fault, or for LowCmd `mode 0` (*item 465*, CONTRACTS 6.1). |
 | `MotorState_.q, dq` | `motor.q, dq` (float32) | Measured joint position and velocity (rad, rad/s). |
 | `MotorState_.ddq` | `motor.ddq` (float32) | Finite difference over one tick. |
 | `MotorState_.tau_est` | `motor.tau_est` (float32) | Simulation: the torque actually applied after clipping. Hardware: 0x500 `t` when `tau_valid=1`, else prefer `iq × Kt`. |
