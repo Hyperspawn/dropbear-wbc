@@ -109,12 +109,15 @@ def test_gate_off_keeps_old_behaviour(fsm):
     assert r.c.state == FsmState.HOLD and r.c.latched is None and not r.c.trips  # the hole the gate closes
 
 
-def test_arm_block_present_is_left_to_the_arm_entry_gate():
+def test_arm_block_armed_but_modes_off_is_refused():
+    # item 464: an arm record that says armed does not prove the motors follow LowCmd
     r = Rig()
-    assert r.req(FsmState.MOVE_TO_DEFAULT, ZEROS, ArmState(5, 1)) is True  # HAL armed, modes not followed yet
+    assert r.req(FsmState.MOVE_TO_DEFAULT, ZEROS, ArmState(5, 1)) is False
+    assert r.c.refused[-1]["reason"] == "motor_mode_off" and r.c.refused[-1]["motors_off"] == N
+    assert r.req(FsmState.MOVE_TO_DEFAULT, ONES, ArmState(5, 1)) is True
     r = Rig()
     assert r.req(FsmState.MOVE_TO_DEFAULT, ZEROS, ArmState(5, 0)) is False
-    assert r.c.refused[-1]["reason"] == "arm_not_armed"
+    assert r.c.refused[-1]["reason"] == "arm_not_armed"  # arm gate first
 
 
 def test_latch_takes_precedence():

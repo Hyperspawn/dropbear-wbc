@@ -455,7 +455,7 @@ class DeployController:
         optional motor-tau gate (item 314), the state freshness gate or the tilt check (``bad_orientation``, item 275),
         or (for any non-Passive state) by the motor-mode latch, the arm entry gate (``arm_not_armed``, item 453:
         ``LowState.arm`` present with ``armed`` != 1 or nonce 0) or the motor-mode entry gate (``motor_mode_off``,
-        item 462: no ``arm`` block and a gated motor reports mode != 1); the state is then unchanged.
+        item 462/464: a gated motor reports mode != 1, with or without an ``arm`` block); the state is then unchanged.
 
         Every transition (including refusals) is reported in the next step's ``StepInfo.transitions`` in order, so a
         request followed by a trip in the same step keeps both. An IMU refusal reports
@@ -478,10 +478,10 @@ class DeployController:
                 self._pending.append(f"{self.state.value}->{new.value}(refused:arm_not_armed)")
             self._last_refusal = "arm_not_armed"
             return False
-        if (new != FsmState.PASSIVE and arm is None and self.cfg.fsm.motor_mode_gate
-                and self.cfg.fsm.motor_mode_entry_gate):
-            # item 462: no HAL arm record; the motor modes are the only arm signal. Never start sending targets while a
-            # gated motor reports it is not following LowCmd (disarmed bridge / HAL: all modes 0).
+        if (new != FsmState.PASSIVE and self.cfg.fsm.motor_mode_gate and self.cfg.fsm.motor_mode_entry_gate):
+            # item 462: never start sending targets while a gated motor reports it is not following LowCmd (disarmed
+            # bridge / HAL: all modes 0). Item 464: also with an arm block that says armed - an armed record with every
+            # mode 0 was entered and never tripped (motor_mode_arm_timeout_s needs one mode-1 motor).
             mode = np.asarray(low_state.motor.mode).reshape(-1)
             off = (np.ones(motors.NUM_MOTORS, bool) if mode.shape[0] != motors.NUM_MOTORS
                    else self._mode_mask & (mode != MotorMode.ENABLE))

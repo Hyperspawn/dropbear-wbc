@@ -91,7 +91,7 @@ def test_no_arm_block_or_gate_off_keeps_old_behaviour():
     r = Rig()
     assert r.req(FsmState.MOVE_TO_DEFAULT, ONES, None) is True
     r = Rig(arm_entry_gate=False)
-    assert r.req(FsmState.MOVE_TO_DEFAULT, ZEROS, ArmState(0, 0)) is True
+    assert r.req(FsmState.MOVE_TO_DEFAULT, ONES, ArmState(0, 0)) is True  # modes followed; arm gate off
     r.step(ZEROS, ArmState(0, 0), 50)
     assert r.c.state == FsmState.HOLD and r.c.latched is None   # the hole the gate closes
 

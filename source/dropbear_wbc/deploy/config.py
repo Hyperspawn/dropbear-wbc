@@ -232,9 +232,11 @@ class FsmCfg:
             Default on.
         motor_mode_entry_gate: item 462 (needs ``motor_mode_gate``). ``request`` of MoveToDefault / Hold / Policy is
             refused (``motor_mode_off``, state unchanged, logged in ``refused`` with ``motors_off``) while the LowState
-            carries no ``arm`` block and any gated motor reports mode != 1. Before, a disarmed producer (all modes 0)
+            has any gated motor at mode != 1. Before, a disarmed producer (all modes 0)
             was entered and streamed targets: ``motor_mode_arm_timeout_s`` needs one mode-1 motor, so nothing tripped,
-            and an arm landing later snapped the robot to the target. With ``arm`` present ``arm_entry_gate`` decides.
+            and an arm landing later snapped the robot to the target. Item 464: applies with an ``arm`` block too (after
+            ``arm_entry_gate``): a record that says armed while every gated motor is at mode 0 was entered and never
+            tripped.
             A source that never reports mode 1 needs ``motor_mode_gate`` off (it already fails the item-156 run
             gate). Default on.
         motor_tau_gate: optional POLICY gate on ``LowState.motor.tau_valid`` / ``age_us`` (item 314, follow-up of
