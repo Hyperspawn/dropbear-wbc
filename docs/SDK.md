@@ -264,7 +264,9 @@ gated motor at `mode != 1` refuses MoveToDefault / Hold / Policy entry (`motor_m
 disarmed producer without an arm record (all modes 0) was entered at `--passive-s` and nothing tripped
 (`motor_mode_arm_timeout_s` needs one mode-1 motor), so the arm landing later stepped the joints to the hold pose. With
 `arm` present the item 453 gate runs first; *item 464:* the mode check then applies too (before, an arm record saying
-armed with every gated motor at mode 0 was entered and never tripped). Mode-less sources (all modes 0 forever) need `--no-motor-mode-fsm-gate` or
+armed with every gated motor at mode 0 was entered and never tripped). *Item 466:* with the entry gate off, an arm
+record saying armed also starts `motor_mode_arm_timeout_s`, so that group trips `motor_mode_never_armed` after 0.5 s
+instead of streaming targets forever; without an arm record the timeout still needs one mode-1 motor. Mode-less sources (all modes 0 forever) need `--no-motor-mode-fsm-gate` or
 `fsm.motor_mode_entry_gate: false`; they already fail the item-156 run gate.
 
 ### 6.2 Clocks, rates and logs

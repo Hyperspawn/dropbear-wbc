@@ -31,7 +31,7 @@ def _modes(k, kind, t_follow=1.0):
     return m
 
 
-def _run(kind, steps=150, **fsm):
+def _run(kind, steps=150, arm=ARMED, **fsm):
     """Request MoveToDefault every step from step 5 while Passive (the policy_runner retry); return
     (t_entered, final state, trip reason, first trip time, refusal reasons)."""
     cfg = hold_config()
@@ -43,7 +43,7 @@ def _run(kind, steps=150, **fsm):
     for k in range(steps):
         st = fx.low_state(k)
         st.motor.mode[:] = _modes(k, kind)
-        st.arm = ARMED
+        st.arm = arm
         t = k * DT
         if k >= 5 and c.state == FsmState.PASSIVE and c.latched is None:
             if c.request(FsmState.MOVE_TO_DEFAULT, st, t) and entered is None:
@@ -54,9 +54,24 @@ def _run(kind, steps=150, **fsm):
     return entered, c.state, trip, t_trip, [r["reason"] for r in c.refused]
 
 
-def test_armed_record_all_modes_off_was_entered_and_never_tripped():
-    entered, state, trip, _, _ = _run("all_off", motor_mode_entry_gate=False)
-    assert entered == pytest.approx(0.1) and state == FsmState.HOLD and trip is None  # the hole
+def test_armed_record_all_modes_off_trips_after_arm_timeout_with_entry_gate_off():
+    # item 466: before, entered at 0.1 s and Hold to the end with no trip (arm timeout needed one mode-1 motor)
+    entered, state, trip, t_trip, _ = _run("all_off", motor_mode_entry_gate=False)
+    assert entered == pytest.approx(0.1) and state == FsmState.PASSIVE
+    assert trip.startswith("motor_mode_never_armed:")
+    assert all(n in trip for n in motors.MOTOR_NAMES)
+    assert t_trip - entered > 0.5 and t_trip - entered <= 0.5 + 2 * DT + 1e-9
+
+
+def test_armed_record_all_modes_off_arm_timeout_none_never_trips():
+    entered, state, trip, _, _ = _run("all_off", motor_mode_entry_gate=False, motor_mode_arm_timeout_s=None)
+    assert entered == pytest.approx(0.1) and state == FsmState.HOLD and trip is None
+
+
+def test_no_arm_record_all_modes_off_still_not_tripped_with_entry_gate_off():
+    # mode-less producers without an arm record keep the documented opt-out (item-156 run gate fails them instead)
+    entered, state, trip, _, _ = _run("all_off", motor_mode_entry_gate=False, arm=None)
+    assert entered == pytest.approx(0.1) and state == FsmState.HOLD and trip is None
 
 
 def test_armed_record_all_modes_off_is_refused():
@@ -66,8 +81,10 @@ def test_armed_record_all_modes_off_is_refused():
 
 
 def test_armed_record_late_follow_enters_when_modes_land():
-    entered, state, trip, _, _ = _run("late", motor_mode_entry_gate=False)
-    assert entered == pytest.approx(0.1) and trip is None  # before: entered 0.9 s before any motor followed
+    entered, state, trip, t_trip, _ = _run("late", motor_mode_entry_gate=False)
+    # item 466: entry gate off -> entered at 0.1 s. Before: no trip, the group followed from 1.0 s (0.9 s blind, then a
+    # step to the hold target). Now it trips once 0.5 s pass with an armed record and no mode-1 motor.
+    assert entered == pytest.approx(0.1) and trip.startswith("motor_mode_never_armed:") and t_trip < 1.0
     entered, state, trip, _, why = _run("late")
     assert entered == pytest.approx(1.0) and state == FsmState.HOLD and trip is None and why == ["motor_mode_off"]
 

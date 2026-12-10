@@ -212,9 +212,11 @@ class FsmCfg:
             the operator path is :meth:`DeployController.request_rearm`, item 201).
         motor_mode_grace_steps: consecutive mode != 1 steps tolerated per motor (1 = "> 1 step" trips).
         motor_mode_arm_timeout_s: partial arm: once ANY gated motor reported mode 1, every gated motor must have
-            reported mode 1 within this many seconds of entering an active state; ``None`` disables. A source
-            that never reports mode 1 at all (legacy logs, mode-less sims) is not tripped here; policy_runner's
-            item-156 summary gate fails that run instead.
+            reported mode 1 within this many seconds of entering an active state; ``None`` disables. Item 466: a
+            ``LowState.arm`` record reporting ``armed`` 1 starts the same clock, so an armed record with every gated
+            motor at mode 0 trips ``motor_mode_never_armed`` (only reachable with ``motor_mode_entry_gate`` off). A
+            source that never reports mode 1 and sends no arm record (legacy logs, mode-less sims) is not tripped
+            here; policy_runner's item-156 summary gate fails that run instead.
         motor_mode_mask: SDK-order bool mask of gated motors (``None`` = all 22; every motor is hold- or
             policy-controlled in the active states).
         rearm_require_arm_nonce: item 413. Refuse ``request_rearm`` (``arm_nonce_unknown``) when the LowState carries

@@ -412,7 +412,12 @@ class DeployController:
         dropped = np.flatnonzero(g & (self._mode_bad_steps > fsm.motor_mode_grace_steps))
         if dropped.size:
             return "motor_mode_dropped:" + ",".join(motors.MOTOR_NAMES[i] for i in dropped)
-        if (fsm.motor_mode_arm_timeout_s is not None and np.any(self._mode_armed & g)
+        # Item 466: an arm record that says armed counts as "the robot side armed" too, so a group whose HAL says
+        # armed while no gated motor ever reports mode 1 trips here instead of streaming targets forever (reachable
+        # with motor_mode_entry_gate off). Mode-less sources without an arm record are still not tripped.
+        arm = low_state.arm
+        hal_armed = arm is not None and int(arm.armed) == 1
+        if (fsm.motor_mode_arm_timeout_s is not None and (hal_armed or np.any(self._mode_armed & g))
                 and t - self._t_active > fsm.motor_mode_arm_timeout_s):
             never = np.flatnonzero(g & ~self._mode_armed)
             if never.size:
