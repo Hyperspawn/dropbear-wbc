@@ -190,19 +190,128 @@ def unexplained_state_faults(steps_path, pub_t, max_age_s=0.030, step_dt=0.020):
     return bad
 
 
-def unexplained_state_transitions(names, unexplained):
+def unexplained_state_transitions(names, unexplained, policy_trip=False):
     """Transitions naming a state-gate fault that a loaded host does not excuse (item 458).
 
     A ``hold->policy refused(state_stale)`` entry is the gate refusing POLICY entry on a stale sample; under host load
     the fake robot can miss its period at exactly the entry step (1/6 runs at 64 busy loops). It is excused only when
     every fault step is explained by a robot publish gap (``unexplained == []``, same rule as items 288-289) and a later
     ``hold->policy`` accept follows it. Any other ``state_`` transition (a POLICY trip, another fault, a refusal that
-    is never followed by entry) is returned and fails the caller."""
+    is never followed by entry) is returned and fails the caller.
+
+    ``policy_trip=True`` (item 463, tests that only guard against *false* trips): a ``policy->passive(state_stale)``
+    is also excused when ``unexplained == []``, i.e. every fault step is a real stale input (robot publish gap, runner
+    read late, or a logged transport age >= the 30 ms limit) that outlasted the hold-last grace. A fault the robot's
+    publishing does not explain still fails, so a gate that trips on a fresh frame is caught. Do not use it where a
+    trip is the expected result."""
     bad = []
     for i, n in enumerate(names):
         if 'state_' not in n:
+            continue
+        if policy_trip and n == 'policy->passive(state_stale)' and not unexplained:
             continue
         if n == 'hold->policy refused(state_stale)' and not unexplained and 'hold->policy' in names[i + 1:]:
             continue
         bad.append(n)
     return bad
+
+
+STARVED_GAP_S = 0.06  # item 463: three 20 ms runner steps missed in a row; a healthy loop keeps ~20 ms
+
+
+def host_starved_before(steps_path, until_t):
+    """Item 463: True when the runner skipped >= STARVED_GAP_S between two steps (seen 116-176 ms at 400 busy loops,
+    3.1 s when the run froze) and that gap began at runner time < ``until_t``. A gap that starts later cannot explain
+    something that already went wrong. ``until_t=None`` never counts as starved."""
+    import json
+    from pathlib import Path
+
+    if until_t is None:
+        return False
+    ts = [json.loads(line)["t"] for line in Path(steps_path).read_text(encoding="utf-8").splitlines()]
+    return any(b - a >= STARVED_GAP_S and a < until_t for a, b in zip(ts, ts[1:]))
+
+
+def unexplained_policy_state_faults(steps_path, pub_t, until_t=None):
+    """Item 463: ``unexplained_state_faults`` restricted to fault steps logged while the FSM was in POLICY (the step
+    that trips POLICY->Passive is logged as passive, so it is kept when the previous logged step was policy) and, when
+    ``until_t`` is given, at runner time <= ``until_t``. Fault steps after POLICY ended (e.g. the injected stale stream
+    of the stamp-fallback tests, seen in Passive) say nothing about why POLICY was left."""
+    import json
+    from pathlib import Path
+
+    keep, prev_fsm = [], None
+    for line in Path(steps_path).read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        in_policy = rec.get("fsm") == "policy" or prev_fsm == "policy"
+        prev_fsm = rec.get("fsm")
+        if rec.get("state_fault") and in_policy and (until_t is None or rec["t"] <= until_t + 1e-9):
+            keep.append(line)
+    full = unexplained_state_faults(steps_path, pub_t)
+    keys = {(json.loads(l)["t"], json.loads(l)["tick"]) for l in keep}
+    return [b for b in full if (b["t"], b["tick"]) in keys]
+
+
+def _last_step_t(steps_path):
+    import json
+    from pathlib import Path
+
+    rows = [json.loads(line) for line in Path(steps_path).read_text(encoding="utf-8").splitlines()]
+    return rows[-1]["t"] + 1e-9 if rows else None
+
+
+def _policy_fault_steps(steps_path, until_t=None):
+    """Logged state-fault steps in POLICY (plus the step that left POLICY), up to ``until_t``."""
+    import json
+    from pathlib import Path
+
+    n, prev_fsm = 0, None
+    for line in Path(steps_path).read_text(encoding="utf-8").splitlines():
+        rec = json.loads(line)
+        in_policy = rec.get("fsm") == "policy" or prev_fsm == "policy"
+        prev_fsm = rec.get("fsm")
+        if rec.get("state_fault") and in_policy and (until_t is None or rec["t"] <= until_t + 1e-9):
+            n += 1
+    return n
+
+
+def wall_no_false_trip_problem(names, steps_path, pub_t):
+    """Item 463 verdict of test_runner_wall_clock_no_false_trip: None when the run shows no false state-gate trip,
+    else a description. Never reached POLICY: excused only when the host starved the runner (a >= 60 ms step gap) and
+    no fault is unexplained. Reached POLICY: state_ transitions must be an explained entry refusal followed by entry
+    (item 458) or an explained POLICY->Passive state_stale trip (policy_trip)."""
+    unexplained = unexplained_state_faults(steps_path, pub_t)
+    if "hold->policy" not in names:
+        if host_starved_before(steps_path, _last_step_t(steps_path)) and unexplained == []:
+            return None
+        return ("never entered POLICY", names, unexplained)
+    bad = unexplained_state_transitions(names, unexplained, policy_trip=True)
+    if bad == [] and "policy->passive(state_stale)" in names and not _policy_fault_steps(steps_path):
+        bad = ["policy->passive(state_stale) without a logged state fault step"]
+    return None if bad == [] else ("state-gate transitions", bad, unexplained)
+
+
+def stale_after_fallback_problem(summary, steps_path, pub_t):
+    """Item 463 verdict of test_runner_stale_stream_after_stamp_fallback_still_trips: None when the stale stream
+    tripped state_stale after the stamp fallback, or when host load ended POLICY on a real stale input before the
+    fallback could be tested; else a description. Early trip (before the fallback): excused only when every POLICY
+    fault step up to it is explained. Never entered POLICY: excused only with a >= 60 ms runner step gap. Entered
+    POLICY and never tripped: always a problem."""
+    g = summary["state_gate"]
+    fb = g["stamp_fallback"]
+    names = [t["transition"] for t in summary["transitions"]]
+    trip = [t for t in summary["transitions"] if t["transition"] == "policy->passive(state_stale)"]
+    if "hold->policy" in names and trip and trip[0]["t"] > fb["t"]:
+        if g["fault_steps"].get("state_stale", 0) >= 2:
+            return None
+        return ("fewer than 2 state_stale fault steps", g)
+    if "hold->policy" not in names:
+        if host_starved_before(steps_path, _last_step_t(steps_path)):
+            return None
+        return ("never entered POLICY on a healthy loop", names)
+    if not trip:
+        return ("entered POLICY and never tripped state_stale", names)
+    unexplained = unexplained_policy_state_faults(steps_path, pub_t, trip[0]["t"])
+    if unexplained == [] and not _policy_fault_steps(steps_path, trip[0]["t"]):
+        return ("early trip without a logged POLICY state fault step", names)
+    return None if unexplained == [] else ("early trip on a fresh frame", names, unexplained)

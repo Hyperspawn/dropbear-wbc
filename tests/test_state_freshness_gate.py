@@ -244,12 +244,17 @@ def test_runner_wall_clock_no_false_trip(tmp_path):
     robot = _wall_robot()
     s = _run_wall(tmp_path, robot)
     names = [t["transition"] for t in s["transitions"]]
-    assert "hold->policy" in names and not any("state_" in n for n in names), names
+    unexplained = fx.unexplained_state_faults(tmp_path / "steps.jsonl", robot.pub_t)
+    # Item 458: an explained entry refusal followed by entry is allowed. Item 463: a stall that outlasts the hold-last
+    # grace trips POLICY->Passive correctly (excused only when every fault step is explained), and a run the host froze
+    # before POLICY entry (3.1 s at 400 busy loops) is excused only with a >= 60 ms runner step gap.
+    problem = fx.wall_no_false_trip_problem(names, tmp_path / "steps.jsonl", robot.pub_t)
+    assert problem is None, problem
     assert s["state_gate"]["stamp_age"] is True
     # Item 289: under host load the robot can miss its 2 ms period by > 30 ms (a real stale input, absorbed by the
     # hold-last grace); only faults the robot's own publish gaps do not explain are false trips.
     assert set(s["state_gate"]["fault_steps"]) <= {"state_stale"}, s["state_gate"]
-    assert fx.unexplained_state_faults(tmp_path / "steps.jsonl", robot.pub_t) == [], s["state_gate"]
+    assert unexplained == [], s["state_gate"]
 
 
 def test_runner_wall_clock_publisher_stall_goes_passive(tmp_path):

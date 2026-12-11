@@ -84,13 +84,12 @@ _DEGRADE = {
 
 @pytest.mark.parametrize("case", list(_DEGRADE))
 def test_runner_stale_stream_after_stamp_fallback_still_trips(tmp_path, capsys, case):
-    s = _run_wall(tmp_path, _stamped_robot(_switching(lambda: 1), clock_fn=_DEGRADE[case]))
+    robot = _stamped_robot(_switching(lambda: 1), clock_fn=_DEGRADE[case])
+    s = _run_wall(tmp_path, robot)
     assert "is not a same-host perf_counter stamp" in capsys.readouterr().out
     g = s["state_gate"]
     assert g["stamp_age"] is False and g["stamp_fallback"] is not None, g
-    names = [t["transition"] for t in s["transitions"]]
-    assert "hold->policy" in names, names
-    trip = [t for t in s["transitions"] if t["transition"] == "policy->passive(state_stale)"]
-    assert trip, [(round(t["t"], 3), t["transition"]) for t in s["transitions"]]
-    assert trip[0]["t"] > g["stamp_fallback"]["t"], (trip, g)  # tripped after the fallback, on tick rules only
-    assert g["fault_steps"].get("state_stale", 0) >= 2, g
+    # Item 463: host load can trip state_stale on a real stale input before the stamp fallback (400 busy loops: 6/40,
+    # 160 busy loops: 2/80 midrun runs); excused only when every POLICY fault step up to that trip is explained.
+    problem = fx.stale_after_fallback_problem(s, tmp_path / "steps.jsonl", robot.pub_t)
+    assert problem is None, problem

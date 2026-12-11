@@ -155,3 +155,135 @@ def test_unexplained_state_transitions_excuses_only_explained_entry_refusal():
     other = ["hold->policy refused(state_tick_regressed)", "hold->policy"]
     assert fx.unexplained_state_transitions(other, []) == ["hold->policy refused(state_tick_regressed)"]
     assert fx.unexplained_state_transitions(["hold->policy"], []) == []
+
+
+def test_unexplained_state_transitions_policy_trip_excused_only_when_asked_and_explained():
+    """Item 463: a POLICY->Passive state_stale trip is excused only with policy_trip=True and no unexplained fault."""
+    trip = ["passive->move_to_default", "move_to_default->hold", "hold->policy", "policy->passive(state_stale)"]
+    assert fx.unexplained_state_transitions(trip, [], policy_trip=True) == []
+    assert fx.unexplained_state_transitions(trip, []) == ["policy->passive(state_stale)"]  # default: never excused
+    assert fx.unexplained_state_transitions(trip, [7], policy_trip=True) == ["policy->passive(state_stale)"]
+    other = trip[:3] + ["policy->passive(state_tick_regressed)"]
+    assert fx.unexplained_state_transitions(other, [], policy_trip=True) == ["policy->passive(state_tick_regressed)"]
+    stuck = ["passive->move_to_default", "move_to_default->hold", "hold->policy refused(state_stale)"]
+    assert fx.unexplained_state_transitions(stuck, [], policy_trip=True) == ["hold->policy refused(state_stale)"]
+
+
+def _steps_463(tmp_path, rows, name="steps463.jsonl"):
+    import json
+
+    p = tmp_path / name
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return p
+
+
+def test_host_starved_before_needs_a_gap_that_starts_early_enough(tmp_path):
+    """Item 463: a >= 60 ms runner step gap counts only if it began before until_t."""
+    row = lambda t: {"t": t, "tick": 1, "fsm": "hold"}  # noqa: E731
+    gap = _steps_463(tmp_path, [row(0.0), row(0.02), row(0.12), row(0.14)])  # 100 ms gap starting at 0.02
+    even = _steps_463(tmp_path, [row(0.0), row(0.02), row(0.04), row(0.06)], "even.jsonl")
+    assert fx.host_starved_before(gap, 0.5) is True
+    assert fx.host_starved_before(gap, 0.02) is False  # gap begins at until_t: not before it
+    assert fx.host_starved_before(gap, None) is False
+    assert fx.host_starved_before(even, 0.5) is False
+    edge = _steps_463(tmp_path, [row(0.0), row(0.059), row(0.1)], "edge.jsonl")
+    assert fx.host_starved_before(edge, 0.5) is False  # just under 60 ms
+
+
+def test_unexplained_policy_state_faults_ignores_faults_after_policy(tmp_path):
+    """Item 463: only fault steps in POLICY (plus the trip step) count, and only up to until_t."""
+    base = {"state_age_ms": None, "state_fault": None}
+    rows = [
+        dict(base, t=0.00, tick=10, fsm="hold"),
+        dict(base, t=0.02, tick=20, fsm="policy"),
+        dict(base, t=0.04, tick=30, fsm="policy", state_fault="state_stale"),  # fresh frame: unexplained
+        dict(base, t=0.06, tick=40, fsm="policy"),
+        dict(base, t=0.08, tick=50, fsm="passive", state_fault="state_stale"),  # trip step: kept
+        dict(base, t=0.10, tick=60, fsm="passive", state_fault="state_stale"),  # after POLICY: ignored
+    ]
+    pub_t = {k: 100.0 + 0.002 * i for i, k in enumerate([10, 20, 30, 40, 50, 60, 70])}
+    p = _steps_463(tmp_path, rows)
+    got = fx.unexplained_policy_state_faults(p, pub_t)
+    assert sorted(round(b["t"], 2) for b in got) == [0.04, 0.08], got
+    assert [round(b["t"], 2) for b in fx.unexplained_policy_state_faults(p, pub_t, until_t=0.04)] == [0.04]
+    rows[2]["state_age_ms"] = 45.0  # really old at receive time: explained
+    rows[4]["state_age_ms"] = 31.0
+    assert fx.unexplained_policy_state_faults(_steps_463(tmp_path, rows), pub_t) == []
+
+
+def _pub_463(ticks, gap_after=None, gap_s=0.0):
+    pub, t = {}, 100.0
+    for k in ticks:
+        pub[k] = t
+        t += 0.002 + (gap_s if k == gap_after else 0.0)
+    return pub
+
+
+def _summ_463(names_t, fb_t, stale_steps=3):
+    return {"transitions": [{"t": t, "transition": n} for t, n in names_t],
+            "state_gate": {"stamp_fallback": None if fb_t is None else {"t": fb_t},
+                           "fault_steps": {"state_stale": stale_steps}}}
+
+
+def test_wall_no_false_trip_problem_cases(tmp_path):
+    """Item 463: wall-clock no-false-trip verdict on synthetic runs."""
+    base = {"state_age_ms": None, "state_fault": None}
+    entered = ["passive->move_to_default", "move_to_default->hold", "hold->policy"]
+    pub = _pub_463(range(10, 80, 10))
+    even = [dict(base, t=0.02 * i, tick=10 * (i + 1), fsm="move_to_default") for i in range(6)]
+    frozen = [dict(r) for r in even]
+    frozen[3]["t"] = frozen[2]["t"] + 0.5  # 500 ms runner step gap
+    for r in frozen[4:]:
+        r["t"] += 0.5
+    P = lambda names, rows: fx.wall_no_false_trip_problem(names, _steps_463(tmp_path, rows, "w.jsonl"), pub)  # noqa: E731
+    assert P(entered, even) is None
+    assert P(entered + ["policy->passive(state_stale)"], even) is not None  # trip on fresh frames: false trip
+    stale = [dict(r) for r in even]
+    stale[4].update(fsm="policy", state_fault="state_stale", state_age_ms=45.0)
+    stale[5]["fsm"] = "passive"
+    assert P(entered + ["policy->passive(state_stale)"], stale) is None  # explained trip
+    fresh = [dict(r) for r in even]
+    fresh[4].update(fsm="policy", state_fault="state_stale")
+    fresh[5]["fsm"] = "passive"
+    assert P(entered + ["policy->passive(state_stale)"], fresh) is not None
+    assert P(entered[:2], even) is not None  # never entered, healthy loop
+    assert P(entered[:2], frozen) is None  # never entered, host froze the runner
+    frozen_bad = [dict(r) for r in frozen]
+    frozen_bad[1].update(state_fault="state_stale")  # before the gap, on a fresh frame
+    assert P(entered[:2], frozen_bad) is not None  # froze, but a fault on fresh frames
+
+
+def test_stale_after_fallback_problem_cases(tmp_path):
+    """Item 463: stamp-fallback stale-stream verdict on synthetic runs."""
+    base = {"state_age_ms": None, "state_fault": None}
+    pre = [(0.1, "passive->move_to_default"), (0.5, "move_to_default->hold"), (0.7, "hold->policy")]
+    pub = _pub_463(range(10, 80, 10))
+    even = [dict(base, t=0.02 * i, tick=10 * (i + 1), fsm="policy") for i in range(6)]
+    frozen = [dict(r) for r in even]
+    frozen[3]["t"] = frozen[2]["t"] + 0.5
+    P = lambda s, rows: fx.stale_after_fallback_problem(s, _steps_463(tmp_path, rows, "m.jsonl"), pub)  # noqa: E731
+    assert P(_summ_463(pre + [(1.5, "policy->passive(state_stale)")], 1.3), even) is None
+    assert P(_summ_463(pre + [(1.5, "policy->passive(state_stale)")], 1.3, stale_steps=1), even) is not None
+    assert P(_summ_463(pre, 1.3), even) is not None  # never tripped
+    early = [dict(r) for r in even]
+    early[4].update(state_fault="state_stale", state_age_ms=32.0)
+    early[5].update(fsm="passive")
+    s_early = _summ_463(pre + [(0.08, "policy->passive(state_stale)")], 1.3)
+    assert P(s_early, early) is None  # early trip on a 32 ms old frame
+    early_fresh = [dict(r) for r in early]
+    early_fresh[4]["state_age_ms"] = None
+    assert P(s_early, early_fresh) is not None  # early trip on a fresh frame
+    after = early_fresh + [dict(base, t=0.14, tick=70, fsm="passive", state_fault="state_stale")]
+    early_ok = [dict(r) for r in early] + [dict(base, t=0.14, tick=70, fsm="passive", state_fault="state_stale")]
+    assert P(s_early, early_ok) is None  # faults after POLICY ended are ignored
+    # A later Passive fault on a tick the robot kept publishing (2 ms) and the runner read on time is unexplained,
+    # but it happened after POLICY ended, so it must not turn an explained early trip into a failure.
+    late_fresh = [dict(r) for r in early] + [dict(base, t=0.12, tick=60, fsm="passive", state_fault="state_stale")]
+    assert P(s_early, late_fresh) is None
+    # An early trip with no logged POLICY fault step at all is not explained by the robot.
+    no_fault = [dict(r) for r in even]
+    no_fault[5]["fsm"] = "passive"
+    assert P(s_early, no_fault) is not None
+    no_entry = _summ_463(pre[:2], 1.3)
+    assert P(no_entry, even) is not None
+    assert P(no_entry, frozen) is None
