@@ -65,7 +65,7 @@ from dropbear_wbc.deploy.config import (DEFAULT_POSE_CHOICES_HELP, DeployConfig,
 from dropbear_wbc.deploy.fsm import DeployController, FsmState  # noqa: E402
 from dropbear_wbc.deploy.rt import WallSchedule, apply_rt  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
-from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler  # noqa: E402
+from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.types import (  # noqa: E402
     MOTOR_AGE_UNKNOWN, LowCmd, LowState, MotorCmdBlock, MotorMode, TickStallWatch, TickUnwrapper,
@@ -789,7 +789,7 @@ def main(argv=None) -> int:
         # ---- leave the robot in damping (Passive) like Unitree deploy on exit
         exit_cmd = LowCmd(tick=st.tick)
         exit_cmd.motor = MotorCmdBlock.from_arrays(motors.NUM_MOTORS, q=st.motor.q, kp=0.0, kd=cfg.fsm.passive_kd)
-        pub.Write(exit_cmd)
+        summary["exit_damping_frames"] = write_damping_burst(pub, exit_cmd)  # item 478: ~100 ms burst, not 1 frame
 
         wall = np.diff(wall_steps)
         herr = np.asarray(hold_err)
@@ -890,9 +890,8 @@ def main(argv=None) -> int:
                 exit_cmd = LowCmd(tick=st_x.tick)
                 exit_cmd.motor = MotorCmdBlock.from_arrays(motors.NUM_MOTORS, q=st_x.motor.q, kp=0.0,
                                                            kd=cfg_x.fsm.passive_kd)
-                pub.Write(exit_cmd)
+                summary["abort_damping_frames"] = write_damping_burst(pub, exit_cmd)  # item 478
                 summary["abort_damping_sent"] = True
-                time.sleep(0.05)
             except Exception:  # noqa: BLE001
                 summary["abort_damping_sent"] = False
     finally:

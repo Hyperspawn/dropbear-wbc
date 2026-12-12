@@ -60,3 +60,36 @@ class StopRequest:
 
     def to_dict(self) -> dict:
         return {"cause": self.cause, "by_signal": self.by_signal, "signals": list(self.signals), "count": self.count}
+
+
+# Item 478: the damping exit used to be one LowCmd frame. ChannelPublisher is a non-blocking, conflating ZMQ PUB with
+# linger 0, so one frame that the I/O thread has not flushed when the process closes the socket and exits is lost
+# without an error, and the robot keeps the previous hold/policy gains (kp 50-200) until its own watchdog fires. CI run
+# 48954991748 saw that: the last LowCmd after SIGTERM still had kp 200. A burst of identical damping frames spread
+# over ~100 ms needs every one of them to be lost before the old gains survive.
+EXIT_DAMPING_FRAMES = 10
+EXIT_DAMPING_PERIOD_S = 0.01
+
+
+def write_damping_burst(pub, cmd, frames: int = EXIT_DAMPING_FRAMES, period_s: float = EXIT_DAMPING_PERIOD_S,
+                        sleep: Callable[[float], None] | None = None) -> int:
+    """Write the damping LowCmd ``cmd`` (kp 0) ``frames`` times, ``period_s`` apart (~100 ms by default).
+
+    Returns the number of writes the publisher accepted. The first frame goes out before any sleep; a second stop
+    signal (KeyboardInterrupt) during the burst ends it early instead of delaying the exit further. Exceptions from
+    the first write propagate (callers record ``abort_damping_sent = False``).
+    """
+    import time
+
+    sleep = time.sleep if sleep is None else sleep
+    accepted = 0
+    for i in range(max(1, int(frames))):
+        try:
+            if i:
+                sleep(period_s)
+            accepted += bool(pub.Write(cmd))
+        except KeyboardInterrupt:
+            if i == 0:
+                raise
+            break
+    return accepted

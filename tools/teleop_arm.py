@@ -45,7 +45,7 @@ import numpy as np  # noqa: E402
 
 from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_kp  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
-from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler  # noqa: E402
+from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.types import LowCmd, LowState, MotorCmdBlock, TickStallWatch, TickUnwrapper  # noqa: E402
 from dropbear_wbc.teleop.arm_ik import (  # noqa: E402
@@ -623,8 +623,7 @@ def main(argv=None) -> int:
             exit_cmd = LowCmd(tick=st.tick)
             exit_cmd.motor = MotorCmdBlock.from_arrays(motors.NUM_MOTORS, q=st.motor.q, kp=0.0,
                                                        kd=motion_mode_field_kd())
-            pub.Write(exit_cmd)
-            time.sleep(0.05)
+            summary["exit_damping_frames"] = write_damping_burst(pub, exit_cmd)  # item 478: ~100 ms burst
         lw = np.diff(np.asarray(loop_wall)) if len(loop_wall) > 1 else np.zeros(0)
         summary.update({
             "status": "ok", "steps": steps, "keepalives": keepalives, "overrun_steps": overruns,
@@ -667,9 +666,8 @@ def main(argv=None) -> int:
                 exit_cmd = LowCmd(tick=st.tick)
                 exit_cmd.motor = MotorCmdBlock.from_arrays(motors.NUM_MOTORS, q=st.motor.q, kp=0.0,
                                                            kd=motion_mode_field_kd())
-                pub.Write(exit_cmd)
+                summary["abort_damping_frames"] = write_damping_burst(pub, exit_cmd)  # item 478
                 summary["abort_damping_sent"] = True
-                time.sleep(0.05)
             except Exception:  # noqa: BLE001
                 summary["abort_damping_sent"] = False
     finally:

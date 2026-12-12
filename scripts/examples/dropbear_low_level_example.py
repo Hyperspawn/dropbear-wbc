@@ -42,7 +42,7 @@ from dropbear_wbc.deploy.config import default_pose_symmetry as _default_pose_sy
 from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_kp  # noqa: E402
 from dropbear_wbc.deploy.config import resolve_default_pose as _resolve_default_pose  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
-from dropbear_wbc.sdk.signals import install_stop_handler  # noqa: E402
+from dropbear_wbc.sdk.signals import install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber  # noqa: E402
 from dropbear_wbc.sdk.types import LowCmd, LowState  # noqa: E402
 
@@ -162,7 +162,7 @@ class Custom:
             cmd.motor_cmd[i].kp = 0.0
             cmd.motor_cmd[i].kd = float(PASSIVE_KD[i])
         cmd.stamp_ns = 0
-        self.lowcmd_publisher_.Write(cmd)
+        write_damping_burst(self.lowcmd_publisher_, cmd)  # item 478: ~100 ms of damping frames, not one
         return True
 
 

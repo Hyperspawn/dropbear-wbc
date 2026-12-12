@@ -119,4 +119,8 @@ def test_stop_signal_leaves_damping_as_last_lowcmd(rel, signame):
         robot.running = False
         robot.join(timeout=5)
     assert proc.returncode >= 0, f"{rel} died on {signame} (rc {proc.returncode}) without its exit path\n{out[-2000:]}"
-    assert float(np.abs(robot.last_kp).max()) == 0.0, f"{rel}: last LowCmd after {signame} still has kp>0"
+    # Item 478: not a test-side race. The tool has exited (communicate() returned) before the 3 s wait, so nothing can
+    # overwrite a delivered damping frame; kp>0 here means no damping frame reached the robot. CI run 48954991748
+    # lost the single exit frame of policy_runner; the writers now send a ~100 ms burst (write_damping_burst).
+    assert float(np.abs(robot.last_kp).max()) == 0.0, (
+        f"{rel}: last LowCmd after {signame} still has kp>0 (robot saw {robot.cmds} LowCmds)\n{out[-2000:]}")
