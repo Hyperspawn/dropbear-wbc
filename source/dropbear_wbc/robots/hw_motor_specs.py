@@ -512,9 +512,13 @@ JOINT_ROLES: dict[str, str] = {
 }
 
 MOTOR_CAN_IDS: dict[str, int] = {
-    # legs: the Codex GR00T embodiment plan (dropbear_control/.../dropbear_embodiment.json, 0x140 + ID, UNVERIFIED on
-    # the robot; which calf motor is "outer"/"inner" is not known, so calf A/B -> the plan's outer/inner is a guess)
-    "LL_Revolute67": 1, "LL_Revolute81": 2, "RL_Revolute81": 3, "RL_Revolute67": 4,
+    # legs: the Codex GR00T embodiment plan (dropbear_control f48c8f0 integrations/gr00t_wbc/config/
+    # dropbear_embodiment.json:57-93, canBindings in web/assets/robot/dropbear-articulation.json; 0x140 + ID, UNVERIFIED
+    # on the robot). Calves follow geometry and the firmware labels (0x141 L outer, 0x142 L inner, 0x143 R inner,
+    # 0x144 R outer): *_Revolute81 drives calf_motor_driver_ext_2, 0.1035 m from the leg-pair midline, *_Revolute67
+    # drives ext_1 at 0.0635 m (logs/calibrate_settle/usd_joint_frames.json), so Revolute81 = outer.
+    # Pinned by tests/test_calf_can_ids.py. Still needs a bench spin-check per ID before any calf command.
+    "LL_Revolute81": 1, "LL_Revolute67": 2, "RL_Revolute67": 3, "RL_Revolute81": 4,
     "LL_knee_actuator_joint": 5, "LL_hip_joint": 6, "RL_hip_joint": 7, "RL_knee_actuator_joint": 8,
     "PG_left_leg_roll": 9, "PG_left_leg_pitch": 10, "PG_right_leg_pitch": 11, "PG_right_leg_roll": 12,
     # arms: myactuator-can/README.md "assigned IDs" (right 21-25, left 31-35: wrist, elbow, hand rotate, shoulder out,
@@ -522,7 +526,8 @@ MOTOR_CAN_IDS: dict[str, int] = {
     "RH_wrist_roll": 21, "RH_elbow_joint": 22, "RH_roll": 23, "RH_pitch": 24, "RH_yaw": 25,
     "LH_wrist_roll": 31, "LH_elbow_joint": 32, "LH_roll": 33, "LH_pitch": 34, "LH_yaw": 35,
 }
-"""CAN motor ID per motor (command frame 0x140 + ID). Legs: planned, unverified; arms: the user's README."""
+"""CAN motor ID per motor (command frame 0x140 + ID). Legs: planned, unverified (calves pinned to outer/inner geometry);
+arms: the user's README."""
 
 HW_PROFILE_MAPS: dict[str, str] = {
     "hw_v1": "user_2026_09_25",  # the user's actuator map (hip roll X10 1:7, knee CEM-60 provisional)
