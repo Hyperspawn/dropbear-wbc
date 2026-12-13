@@ -798,6 +798,21 @@ needs these details to interoperate. They are additive; nothing above changes.
     `{0, 0}`, takes operator `arm N` / `disarm`, echoes the accepted nonce + `armed`, refuses `arm` while armed
     (`already_armed`), keeps the nonce on disarm, and while disarmed ignores LowCmd (damping) and reports every motor
     `mode 0`. The firmware `ID_ARM_REQ` (item 161) should match these rules or this section must change.
+  - *Item 461 (HAL arm rules, sim and firmware must match):* (a) `arm(N)` is refused unless N is greater than every
+    nonce the HAL accepted since power-on (`nonce_not_increasing`; one uint32 of HAL state), so the HAL never re-arms
+    on a reused or stale nonce even if the deploy FSM's own `nonce_stale` / `nonce_reused` check is off or the operator
+    tool repeats a nonce. After a power cycle the record restarts at `{0, 0}`; the FSM trip nonce still guards reuse
+    across a reboot. (b) The comm watchdog (no LowCmd for the HAL timeout; bridge `--watchdog-ms`, default 100 ms) sets
+    `armed = 0` (nonce kept) in addition to damping / `mode 0`. LowCmd that resumes afterwards is ignored until an
+    operator `arm` with a fresh nonce, which is what `fsm.arm_lost_gate` (452) and the entry gate (453) already expect.
+    Sim: `sdk/sim_arm.py` `SimArm.arm` (`reject_reused`, the `nonce_not_increasing` check right after `already_armed`),
+    `tools/newton_bridge.py` watchdog branch (`wd_disarm`, `disarm(source="watchdog")`); opt-outs for 451-style runs:
+    `--arm-allow-nonce-reuse`, `--arm-keep-on-watchdog`. Firmware evidence (Hyperspawn/Dropbear f12629e,
+    `Control System/Low Level Control/esp32_devkitc_v4_hybrid.ino`): the command timeout (`hyperspawnCommandTimeoutMs`
+    250 ms, :441) already disarms (`requestStop` -> `playMode = false`, :1656-1668, :1257-1262), but with
+    `hyperspawnAutoArm = true` (:443) the next complete command re-arms with no nonce (`markHyperspawnCommand`,
+    :1405-1408). That auto-arm is incompatible with (a)/(b): the `dropbear_hg-v1` HAL must run with
+    `HyperspawnAutoArm:0` and arm only on `ID_ARM_REQ` (item 161). Tests: `tests/test_bridge_arm_nonce.py` (461 block).
   - *Item 465:* `motor.mode` (and `neck.mode`) is the HAL's per-motor "enabled and following LowCmd" flag, not a
     torque or gain flag. The HAL reports 1 for a slot as soon as it is armed (when it sends an `arm` block: `armed == 1`)
     and applying LowCmd `mode 1` on that slot, for any kp/kd, including the runner's Passive commands

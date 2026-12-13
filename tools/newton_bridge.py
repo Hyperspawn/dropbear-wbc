@@ -39,6 +39,9 @@ the real HAL. The bridge starts disarmed (``nonce 0, armed 0``; ``--arm-nonce N`
 writes ``arm N`` / ``N`` / ``disarm`` lines to PATH (``echo 'arm 7' > PATH``; the bridge deletes it when taken, see
 ``dropbear_wbc.sdk.sim_arm``). While disarmed the bridge ignores LowCmd, holds damping and reports every motor mode 0;
 after ``arm N`` the next LowCmd is followed again. With it ``policy_runner --rearm-require-arm-nonce`` works in sim2sim.
+Item 461: ``arm N`` needs N greater than every nonce accepted since start (``nonce_not_increasing``;
+``--arm-allow-nonce-reuse`` = 451 behaviour) and the comm watchdog disarms the record (``--arm-keep-on-watchdog`` =
+451 behaviour), so a client that went silent and comes back is ignored until a fresh ``arm``.
 """
 from __future__ import annotations
 
@@ -131,6 +134,11 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--arm-file", type=Path, default=None,
                     help="item 451: publish LowState.arm and take operator 'arm N' / 'disarm' lines from this file "
                          "(start disarmed unless --arm-nonce)")
+    ap.add_argument("--arm-allow-nonce-reuse", action="store_true",
+                    help="item 461 opt-out: accept 'arm N' with N <= a nonce already accepted (default: refused "
+                         "nonce_not_increasing)")
+    ap.add_argument("--arm-keep-on-watchdog", action="store_true",
+                    help="item 461 opt-out: the comm watchdog leaves the arm record armed (default: it disarms)")
     ap.add_argument("--arm-nonce", type=lambda v: int(v, 0), default=None,
                     help="item 451: publish LowState.arm, armed from the start with this nonce (1..0xFFFFFFFF)")
     from dropbear_wbc.newton_sim.sensor_model import PROFILES as _SENSOR_PROFILES
@@ -312,8 +320,10 @@ def main(argv=None) -> int:
         # Item 451: HAL arm record (None = no LowState.arm block, pre-451 behaviour).
         sim_arm = None
         if args.arm_file is not None or args.arm_nonce is not None:
-            sim_arm = SimArm(args.arm_nonce or 0, armed=args.arm_nonce is not None)
-            report["arm"] = {"file": str(args.arm_file) if args.arm_file else None, "start_nonce": args.arm_nonce}
+            sim_arm = SimArm(args.arm_nonce or 0, armed=args.arm_nonce is not None,
+                             reject_reused=not args.arm_allow_nonce_reuse)
+            report["arm"] = {"file": str(args.arm_file) if args.arm_file else None, "start_nonce": args.arm_nonce,
+                             "reject_reused": sim_arm.reject_reused, "watchdog_disarms": not args.arm_keep_on_watchdog}
         cmds_ignored_disarmed = 0
 
         def enter_damping() -> None:
@@ -415,9 +425,12 @@ def main(argv=None) -> int:
                 apply(cmd)
             elif not damping and (time.perf_counter() - last_cmd_wall) * 1e3 > args.watchdog_ms:
                 enter_damping()
+                wd_disarm = sim_arm is not None and sim_arm.armed == 1 and not args.arm_keep_on_watchdog
+                if wd_disarm:  # item 461: like the firmware's requestStop; resumed LowCmd needs a fresh arm
+                    sim_arm.disarm(plant.tick, source="watchdog")
                 watchdog_events.append({"tick": plant.tick, "time_s": plant.time_s,
                                         "silence_ms": (time.perf_counter() - last_cmd_wall) * 1e3,
-                                        "recovered_tick": None})
+                                        "recovered_tick": None, "disarmed": wd_disarm})
                 print(f"[bridge] WATCHDOG: no LowCmd for {args.watchdog_ms:.0f} ms at t={plant.time_s:.3f}s -> "
                       "damping mode", flush=True)
             q_ramp = ramp.tick() if not damping else None

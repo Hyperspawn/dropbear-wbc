@@ -10,10 +10,15 @@ Semantics (sim choice; the firmware must confirm or change them, notes/451):
     * start: ``nonce 0, armed 0`` (power-on, never armed) unless the producer starts armed with a given nonce.
     * ``arm(n)``: ``n`` must be an int in 1..0xFFFFFFFF (``nonce_invalid``); refused while armed (``already_armed``:
       a nonce change under an active arm would be an ``arm_nonce_changed`` trip, so the operator disarms first).
-      Accepted: ``nonce = n, armed = 1``. Reusing an old nonce is accepted here; rejecting it is the FSM's job
-      (``nonce_reused`` / ``nonce_stale``), so sim2sim can exercise those refusals.
+      Item 461: ``n`` must be greater than every nonce accepted since power-on (``nonce_not_increasing``), so the
+      HAL itself never re-arms with a reused or stale nonce (one uint32 of firmware state). Accepted:
+      ``nonce = n, armed = 1``. ``reject_reused=False`` (bridge ``--arm-allow-nonce-reuse``) restores the 451 sim
+      behaviour that accepts reuse, so sim2sim can still exercise the FSM's own ``nonce_stale`` / ``nonce_reused``.
     * ``disarm()``: ``armed = 0``, the nonce is kept (the FSM compares it with the trip nonce). Disarming a disarmed
       record is a no-op that is still logged.
+    * Item 461: the comm watchdog (no LowCmd for ``--watchdog-ms``) disarms (``disarm(source="watchdog")``): LowCmd
+      that resumes afterwards is ignored until an operator ``arm`` with a fresh nonce. Same as the Hyperspawn ESP32
+      firmware, whose command timeout calls ``requestStop`` (``playMode = false``).
     * While not armed the producer must not follow LowCmd and must report every motor ``mode 0`` (``follows``; the
       bridge holds damping, which publishes mode 0).
 
@@ -36,9 +41,11 @@ NONCE_MAX = 0xFFFFFFFF
 class SimArm:
     """HAL arm record of a simulated robot. ``events`` logs every request (accepted or refused)."""
 
-    def __init__(self, nonce: int = 0, armed: bool = False):
+    def __init__(self, nonce: int = 0, armed: bool = False, reject_reused: bool = True):
         self.nonce = 0
         self.armed = 0
+        self.reject_reused = bool(reject_reused)
+        self.high = 0  # highest nonce accepted since power-on (item 461)
         self.events: list[dict] = []
         if armed:
             ok, why = self.arm(nonce, tick=0, source="start")
@@ -66,7 +73,10 @@ class SimArm:
             return self._log(tick, "arm", nonce if is_int else repr(nonce), False, "nonce_invalid", source)
         if self.armed:
             return self._log(tick, "arm", int(nonce), False, "already_armed", source)
+        if self.reject_reused and int(nonce) <= self.high:
+            return self._log(tick, "arm", int(nonce), False, "nonce_not_increasing", source)
         self.nonce, self.armed = int(nonce), 1
+        self.high = max(self.high, int(nonce))
         return self._log(tick, "arm", int(nonce), True, "armed", source)
 
     def disarm(self, tick: int = 0, source: str = "api") -> tuple[bool, str]:

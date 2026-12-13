@@ -33,7 +33,7 @@ N = 22
 # ------------------------------------------------------------------ SimArm (pure python)
 
 def test_sim_arm_starts_disarmed_and_echoes_the_accepted_nonce():
-    a = SimArm()
+    a = SimArm(reject_reused=False)  # 451 behaviour (--arm-allow-nonce-reuse); default since 461: tests below
     assert a.state() == ArmState(0, 0) and not a.follows
     assert a.arm(7, tick=3) == (True, "armed")
     assert a.state() == ArmState(7, 1) and a.follows
@@ -205,7 +205,7 @@ def test_sim2sim_rearm_requires_and_checks_the_bridge_nonce(tmp_path, monkeypatc
               1000: w(af, "disarm\narm 6\n"),   # HAL re-armed with a fresh nonce
               1050: w(rf, "5\n"),               # operator typed the old one
               1100: w(rf, "6\n")}
-    rc, s, b, plant = run_sim2sim(tmp_path, monkeypatch, ["--arm-file", str(af)],
+    rc, s, b, plant = run_sim2sim(tmp_path, monkeypatch, ["--arm-file", str(af), "--arm-allow-nonce-reuse"],
                                   ["--rearm-file", str(rf), "--rearm-require-arm-nonce", "--arm-wait-s", "5"], script)
     g = s["motor_mode_gate"]
     assert b["status"] == "executed", b.get("error")
@@ -222,10 +222,12 @@ def test_sim2sim_rearm_requires_and_checks_the_bridge_nonce(tmp_path, monkeypatc
     names = [t["transition"] for t in s["transitions"]]
     i = names.index("passive->rearm(nonce 6)")
     assert names[i + 1:i + 3] == ["passive->move_to_default", "move_to_default->hold"], names
-    ev = [(e["tick"], e["op"], e["nonce"], e["reason"]) for e in b["arm"]["events"]]
+    # item 461: after the runner exits (tick 1300) the bridge watchdog may disarm (wall-clock), not part of the script
+    ev = [(e["tick"], e["op"], e["nonce"], e["reason"]) for e in b["arm"]["events"] if e["source"] != "watchdog"]
+    assert all(e["tick"] > 1300 for e in b["arm"]["events"] if e["source"] == "watchdog")
     assert ev == [(150, "arm", 5, "armed"), (700, "disarm", None, "disarmed"), (900, "arm", 5, "armed"),
                   (1000, "disarm", None, "disarmed"), (1000, "arm", 6, "armed")], ev
-    assert b["arm"]["final"] == {"nonce": 6, "armed": 1}
+    assert b["arm"]["final"]["nonce"] == 6 and b["arm"]["reject_reused"] is False
     assert b["arm"]["cmds_ignored_disarmed"] > 0
     # the plant was in damping (kp 0) on every tick while disarmed, never before the first arm reached a kp > 0
     assert all(kp == 0 for t, kp in plant.kp_log if t <= 150 or 701 <= t <= 900)
@@ -246,8 +248,9 @@ def test_sim2sim_bridge_started_armed(tmp_path, monkeypatch):
                               runner_duration=0.8)
     assert rc == 0 and s["status"] == "executed", s.get("error")
     assert s["motor_mode_gate"]["refused"] == []
-    assert b["arm"]["final"] == {"nonce": 42, "armed": 1} and b["arm"]["file"] is None
+    assert b["arm"]["final"]["nonce"] == 42 and b["arm"]["file"] is None
     assert b["arm"]["events"][0]["source"] == "start"
+    assert all(e["source"] == "watchdog" for e in b["arm"]["events"][1:])  # 461: only after the runner exited
 
 
 def test_bridge_lowstate_carries_the_arm_block_on_the_wire(tmp_path, monkeypatch):
@@ -276,6 +279,85 @@ def test_bridge_arm_args():
     nb = _load("newton_bridge_451_args", ROOT / "tools" / "newton_bridge.py")
     assert nb.parse_args(["--arm-nonce", "0x10"]).arm_nonce == 16
     assert nb.parse_args([]).arm_file is None and nb.parse_args([]).arm_nonce is None
+    a = nb.parse_args([])
+    assert a.arm_allow_nonce_reuse is False and a.arm_keep_on_watchdog is False  # item 461 safe defaults
     for bad in ("0", "0x100000000"):
         with pytest.raises(SystemExit):
             nb.parse_args(["--arm-nonce", bad])
+
+
+# ------------------------------------------------------------------ item 461: HAL-side nonce freshness + watchdog disarm
+
+def test_sim_arm_refuses_a_nonce_not_above_every_accepted_one():
+    """Default: arm(n) needs n > every nonce accepted since power-on (one uint32 of HAL state)."""
+    a = SimArm()
+    assert a.reject_reused is True
+    assert a.arm(7) == (True, "armed") and a.disarm()[0]
+    assert a.arm(7) == (False, "nonce_not_increasing") and a.state() == ArmState(7, 0)   # reuse of the trip nonce
+    assert a.arm(3) == (False, "nonce_not_increasing") and a.state() == ArmState(7, 0)   # older / stale
+    assert a.arm(8) == (True, "armed") and a.state() == ArmState(8, 1)
+    a.disarm()
+    assert a.arm(7) == (False, "nonce_not_increasing")                                  # an earlier one, not last
+    b = SimArm(0x2A, armed=True)
+    b.disarm()
+    assert b.arm(0x2A) == (False, "nonce_not_increasing") and b.arm(0x2B) == (True, "armed")  # start nonce counts
+    assert SimArm(0xFFFFFFFF, armed=True).high == 0xFFFFFFFF
+
+
+def test_sim2sim_hal_refuses_the_pre_trip_nonce_by_default(tmp_path, monkeypatch):
+    """451 scenario without --arm-allow-nonce-reuse: the bridge refuses the pre-trip ``arm 5`` itself, so the wire
+    stays (5, 0) and the runner sees not_rearmed instead of an armed stale nonce; ``arm 6`` recovers as before."""
+    af, rf = tmp_path / "arm", tmp_path / "rearm"
+    w = lambda p, text: (lambda: p.write_text(text))  # noqa: E731
+    script = {150: w(af, "arm 5\n"), 700: w(af, "disarm\n"), 800: w(rf, "5\n"), 900: w(af, "arm 5\n"),
+              950: w(rf, "5\n"), 1000: w(af, "disarm\narm 6\n"), 1050: w(rf, "5\n"), 1100: w(rf, "6\n")}
+    rc, s, b, plant = run_sim2sim(tmp_path, monkeypatch, ["--arm-file", str(af)],
+                                  ["--rearm-file", str(rf), "--rearm-require-arm-nonce", "--arm-wait-s", "5"], script)
+    g = s["motor_mode_gate"]
+    assert b["status"] == "executed" and b["arm"]["reject_reused"] is True, b.get("error")
+    assert [(tr["reason"], tr["arm_nonce"], round(tr["t"], 3)) for tr in g["trips"]] == [("arm_lost", 5, 1.42)]
+    assert [(a["nonce"], a["reason"], a["wire_nonce"], a["wire_armed"]) for a in g["rearms"]] == [
+        (5, "not_rearmed", 5, 0), (5, "not_rearmed", 5, 0), (5, "nonce_mismatch", 6, 1), (6, "rearmed", 6, 1)]
+    # item 461: after the runner exits (tick 1300) the bridge watchdog may disarm (wall-clock), not part of the script
+    ev = [(e["tick"], e["op"], e["nonce"], e["reason"]) for e in b["arm"]["events"] if e["source"] != "watchdog"]
+    assert all(e["tick"] > 1300 for e in b["arm"]["events"] if e["source"] == "watchdog")
+    assert ev == [(150, "arm", 5, "armed"), (700, "disarm", None, "disarmed"), (900, "arm", 5, "nonce_not_increasing"),
+                  (1000, "disarm", None, "not_armed"), (1000, "arm", 6, "armed")], ev
+    assert all(kp == 0 for t, kp in plant.kp_log if 701 <= t <= 1000)   # never followed LowCmd on the reused nonce
+
+
+def _watchdog_run(tmp_path, monkeypatch, extra):
+    """Runner holds for 0.6 s then exits (LowCmd stops); the bridge keeps stepping 2.5 s more with a 300 ms watchdog."""
+    af = tmp_path / "arm"
+    return run_sim2sim(tmp_path, monkeypatch, ["--arm-nonce", "9", "--arm-file", str(af), "--watchdog-ms", "300",
+                                               "--duration", "3.1", *extra], ["--arm-wait-s", "5"], runner_duration=0.6)
+
+
+def test_sim2sim_comm_watchdog_disarms_the_arm_record(tmp_path, monkeypatch):
+    """Default: the bridge watchdog (no LowCmd > --watchdog-ms) drops armed to 0 (nonce kept), like the firmware's
+    command timeout -> requestStop; a client that comes back is ignored until a fresh arm."""
+    rc, s, b, plant = _watchdog_run(tmp_path, monkeypatch, [])
+    assert rc == 0 and b["status"] == "executed", (s.get("error"), b.get("error"))
+    wd = b["watchdog_events"]
+    assert len(wd) == 1 and wd[0]["disarmed"] is True and wd[0]["silence_ms"] > 300
+    ev = b["arm"]["events"]
+    assert [(e["op"], e["reason"], e["source"]) for e in ev] == [("arm", "armed", "start"),
+                                                                 ("disarm", "disarmed", "watchdog")]
+    assert ev[1]["tick"] == wd[0]["tick"] and ev[1]["after"] == {"nonce": 9, "armed": 0}
+    assert b["arm"]["final"] == {"nonce": 9, "armed": 0} and b["arm"]["watchdog_disarms"] is True
+    assert all(kp == 0 for t, kp in plant.kp_log if t > wd[0]["tick"])
+
+
+def test_sim2sim_arm_keep_on_watchdog_is_the_451_behaviour(tmp_path, monkeypatch):
+    rc, s, b, _ = _watchdog_run(tmp_path, monkeypatch, ["--arm-keep-on-watchdog"])
+    assert rc == 0 and b["status"] == "executed", (s.get("error"), b.get("error"))
+    assert len(b["watchdog_events"]) == 1 and b["watchdog_events"][0]["disarmed"] is False
+    assert b["arm"]["final"] == {"nonce": 9, "armed": 1} and len(b["arm"]["events"]) == 1
+
+
+def test_sim_arm_after_a_watchdog_disarm_needs_a_fresh_nonce():
+    """After the watchdog disarm the record does not follow LowCmd until 'arm 10' ('arm 9' is refused)."""
+    a = SimArm(9, armed=True)
+    a.disarm(5, source="watchdog")
+    assert not a.follows and a.apply_request("arm 9") == (False, "nonce_not_increasing")
+    assert a.apply_request("arm 10") == (True, "armed") and a.follows
