@@ -23,6 +23,11 @@ Two input formats map onto one :class:`DeployConfig`:
 All per-joint arrays in a DeployConfig are in *policy order* (the order of
 ``joint_names``); ``motor_ids[i]`` is the SDK slot of policy joint ``i``. Motors
 not driven by the policy are held at the default pose with the hold gains.
+
+Both loaders refuse foreign embodiments first (:mod:`dropbear_wbc.sdk.embodiment_guard`, CONTRACTS section 1.1):
+non-contract ``joint_names`` (e.g. the dropbear_control elbow ``*_Revolute41``), a recorded ``usd_sha256`` other
+than the contract plant, a recorded ``motor_contract`` other than ``dropbear-wbc-motors-v1``, and a deploy.yaml whose
+``joint_ids_map`` disagrees with its ``joint_names``.
 """
 from __future__ import annotations
 
@@ -34,7 +39,7 @@ from typing import Any
 import numpy as np
 import yaml
 
-from ..sdk import motors
+from ..sdk import embodiment_guard, motors
 
 SIDECAR_SCHEMA = "dropbear-policy-sidecar-v1"
 
@@ -816,6 +821,15 @@ def load_deploy_yaml(path: Path, allow_loaded_stand_mismatch: bool = False) -> D
         joint_names = tuple(motors.MOTOR_NAMES[int(i)] for i in d["joint_ids_map"])
     else:
         joint_names = motors.MOTOR_NAMES
+    embodiment_guard.check_joint_names(joint_names, f"{path}: joint_names")
+    if "joint_names" in d and "joint_ids_map" in d:
+        by_name = [motors.MOTOR_NAMES.index(j) for j in joint_names]
+        if [int(i) for i in d["joint_ids_map"]] != by_name:
+            raise embodiment_guard.ForeignEmbodimentError(
+                f"{path}: joint_ids_map {list(d['joint_ids_map'])} disagrees with joint_names (by name: {by_name}); "
+                f"the ids were written against another motor order")
+    embodiment_guard.check_usd_sha256(d.get("usd_sha256"), f"{path}: usd_sha256")
+    embodiment_guard.check_motor_contract(d.get("motor_contract"), f"{path}: motor_contract")
     n = len(joint_names)
     motor_ids = [motors.MOTOR_NAMES.index(j) for j in joint_names]
     default_pol, default_full = _resolve_default(d.get("default_joint_pos"), joint_names, base)
@@ -863,6 +877,10 @@ def load_sidecar(path: Path, onnx_metadata: dict[str, str] | None = None,
     meta = {k: _csv_or_list(v) for k, v in (onnx_metadata or {}).items()}
     get = lambda k, alt=None: d.get(k, meta.get(alt or k))  # noqa: E731
     joint_names = tuple(get("joint_names"))
+    embodiment_guard.check_joint_names(joint_names, f"{path}: joint_names")
+    embodiment_guard.check_usd_sha256(d.get("usd_sha256"), f"{path}: usd_sha256")
+    recorded_contract = d.get("motor_contract", (d.get("dropbear_tracking") or {}).get("motor_contract"))
+    embodiment_guard.check_motor_contract(recorded_contract, f"{path}: motor_contract")
     n = len(joint_names)
     default_pol, default_full = _resolve_default(get("default_joint_pos"), joint_names, base)
     hold_pose, hold_check = _resolve_hold_pose(d.get("hold_pose"), base,

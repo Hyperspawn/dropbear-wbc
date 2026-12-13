@@ -228,6 +228,48 @@ The order follows the G1 SDK: legs first, then arms. The index is the SDK slot.
 - **Python constant.** `dropbear_wbc.robots.dropbear.MOTOR_NAMES` (tuple of 22). Pass `preserve_order=True`
   to every `find_joints` call.
 
+### 1.1 Foreign Dropbear contracts: dropbear_control / dropbear-research drift (item 469, 2026-12-13)
+
+Two other Dropbear stacks describe a 22-motor robot that is **not** `dropbear-wbc-motors-v1`:
+
+- `dropbear_control` f48c8f0 (Hyperspawn fork of robit-man/dropbear_control, no licence file):
+  `integrations/gr00t_wbc/config/dropbear_embodiment.json` (schema `dropbear-sonic-embodiment-v1`) and the ROS 2 guard
+  `ros2_control/.../contract.py`;
+- `dropbear-research` 56e12bf (CC BY-NC-SA 4.0): `dropbear_walk/dropbear_control_contract.py:99-105` `MOTOR_JOINTS`,
+  which pins robit-man/dropbear_control 3143ff2.
+
+This repository stays canonical for the motor contract. The differences:
+
+| Topic | dropbear_control / dropbear-research | dropbear-wbc (this contract) |
+|---|---|---|
+| Elbow motor | `LH/RH_Revolute41` (`dropbear_embodiment.json:225-231`, actions 15/20) | `LH/RH_elbow_joint` (slots 15/20); `*_Revolute41` is a passive four-bar pin (`sdk/motors.py` `PASSIVE_ARM_HEAD_JOINTS`) |
+| Action order | calf-first: LL_Revolute81, LL_Revolute67, RL_Revolute67, RL_Revolute81, knees and hip pitch interleaved, PG hips, then arms | legs L (PG pitch, PG roll, hip, knee, Revolute67, Revolute81), legs R, arms L, arms R (table above) |
+| Plant USD | `ef4434e0...` (Hyperspawn/dropbear_rl 3c37aed, 421,104,436 B; `dropbear_embodiment.json:23`), 93 bodies / 83 dynamic coords | `45586414...` (421,240,046 B), 90 bodies / 91 DOFs. dropbear_control's own web/physics manifests also pin 45586414 |
+| Motor models | calves RMD-X8; knee, PG hips RMD-X10-S2; hip pitch and shoulder pitch RMD-X10; rest RMD-X8 ("unverified") | hw_final (`robots/hw_motor_specs.py` `JOINT_MOTOR_MAPS["final_2026_11_27"]`): calves X6-60; PG_*_pitch and *_hip_joint X8-120; PG_*_roll X10 1:7; knee X10-200 V4.1; LH/RH_yaw X10 1:7; *_pitch and elbow X6-60; *_roll and wrist X8-Pro 1:9. All 12 leg entries differ |
+| Position limits | +-pi on 18/22 actions (knees 0..pi). Elbow [-1.047, 1.309] rad in the embodiment but [0, 2.62] rad in the ROS guard (`contract.py:86`), inconsistent inside the repo | per-joint USD limits plus the deploy `target_clip` / FSM gates |
+| Policy rate | research: sim dt 1/120 s, decimation 2 -> **60 Hz** (`dropbear_walk_env_cfg.py:19,28`); dropbear_control embodiment 50 Hz | 50 Hz (step_dt 0.02) |
+| Effort / gains | research `isaaclab_asset/dropbear.py:591-645`: hips 200 N*m (1.67x X8-120 peak), knee 300 N*m kd 12 (1.76x X10-200; kd > 5 is not wire-legal), ankles 80 N*m, arms 40 N*m | `LEGACY_ACTUATOR_GROUPS` in sim; hw_final peak torque and the motion-mode kd <= 5 field on the robot |
+| Calf CAN IDs | 0x141 L outer (Revolute81) ... 0x144 R outer | same after item 467 (`hw_motor_specs.py`, commit 0154) |
+
+Rules:
+
+- Map anything from those stacks **by joint name only**, never by index: an index map scrambles all 22 slots.
+- Even by name, a stream that commands `*_Revolute41` drives a joint this plant does not actuate, and a plant pinned
+  at `ef4434e0` is a different robot. Policies and checkpoints from dropbear-research (60 Hz, ef4434e0, calf-first,
+  Revolute41) cannot run on this deploy stack.
+- **Guard.** `dropbear_wbc.sdk.embodiment_guard` (stdlib only) raises `ForeignEmbodimentError` (a `ValueError`):
+  - `check_embodiment()` / `load_embodiment()` refuse an embodiment description whose actuated joint set is not the
+    22 motors, whose USD pin is not 45586414 (the known foreign pin is named in the error), whose `motor_contract` is
+    not `dropbear-wbc-motors-v1`, or whose order differs from the SDK slot order. `allow_name_mapping=True` accepts a
+    different order and returns the by-name slot map. CLI:
+    `python -m dropbear_wbc.sdk.embodiment_guard <embodiment.json> [--by-name]` (exit 1 = refused).
+  - `deploy.config.load_sidecar` / `load_deploy_yaml` call it before any name becomes an SDK slot: `joint_names` must
+    be distinct contract motors (passive `*_Revolute41`, other passive joints and neck screws are named as such);
+    a recorded `usd_sha256` must be 45586414 (a prefix of 8+ hex digits is accepted);
+    a recorded `motor_contract` (sidecar `dropbear_tracking.motor_contract`) must be `dropbear-wbc-motors-v1`;
+    and a deploy.yaml that has both `joint_names` and `joint_ids_map` must agree by name.
+  - The guard has no override. A real plant change updates `paths.USD_SHA256` and this section together.
+
 ## 2. Semantic ("PR"/serial output) joint space `dropbear-semantic-v1`
 
 The semantic DOFs use G1 names and sign conventions, so G1/H1 motion maps by name:
