@@ -66,7 +66,7 @@ Optional environments (all tested on the development machine):
 
 | venv | for | install |
 |---|---|---|
-| `.venv-newton` (Python 3.12) | deploy-side Newton/MuJoCo plant (`tools/newton_bridge.py`), USD tools, the OpenGL live viewer, GLB export | `pip install -r requirements/newton-windows-lock.txt -r requirements/sdk-extra.txt`, and clone [robit-man/dropbear_control](https://github.com/robit-man/dropbear_control) next to this repository (or set `DROPBEAR_CONTROL_DIR`) |
+| `.venv-newton` (Python 3.12) | deploy-side Newton/MuJoCo plant (`tools/newton_bridge.py`), USD tools, the OpenGL live viewer, GLB export | `pip install -r requirements/newton-windows-lock.txt -r requirements/sdk-extra.txt`, and clone [Hyperspawn/dropbear_teleop](https://github.com/Hyperspawn/dropbear_teleop) next to this repository (or set `DROPBEAR_TELEOP_DIR`, or `DROPBEAR_NEWTON_ASSET` to the file) for the USD adapter `newton_dropbear_asset.py`; dropbear_control does not contain it |
 | `.venv-gmr` (Python 3.11) | LAFAN1 BVH -> Dropbear with GMR | `python tools/setup_gmr.py` (docs/SERIAL_MODEL_AND_GMR.md) |
 | `.venv-teleop` (Python 3.12) | XR / keyboard teleoperation | docs/TELEOP.md |
 

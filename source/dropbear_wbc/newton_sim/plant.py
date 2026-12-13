@@ -1,7 +1,9 @@
 """Dropbear in Newton 1.6 (MuJoCo solver) with Unitree-style per-motor impedance control.
 
 The user's USD (CONTRACTS section 0) is imported through Codex's in-memory
-adapter ``<DROPBEAR_CONTROL_DIR>/tools/newton_dropbear_asset.py`` (github.com/robit-man/dropbear_control)
+adapter ``newton_dropbear_asset.py`` (``paths.newton_asset_module``: ``$DROPBEAR_NEWTON_ASSET``, else
+``<DROPBEAR_CONTROL_DIR>/tools/``, else github.com/Hyperspawn/dropbear_teleop
+``source/dropbear_teleop/newton_sim/``)
 (``prepare_stage``: expands instances, gives collision meshes convex-hull
 approximations and orients the tree; path-imported read-only). The 27 loop
 closures stay as Newton loop joints, which SolverMuJoCo turns into equality
@@ -48,8 +50,8 @@ from ..sdk import motors
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_USD = _paths.usd_path()  # $DROPBEAR_USD / .dropbear.env, else assets/dropbear.usd
 USD_SHA256 = "45586414b065cd982d487cbd868fe982108b3b8ccec64d3dfcf629652ed8db0f"
-# github.com/robit-man/dropbear_control (clone next to this repo, or set DROPBEAR_CONTROL_DIR)
-CODEX_ASSET_MODULE = _paths.dropbear_control_dir() / "tools" / "newton_dropbear_asset.py"
+# Legacy location only (robit-man/dropbear_control never shipped it); resolution is paths.newton_asset_module().
+CODEX_ASSET_MODULE = _paths.dropbear_control_dir() / _paths.NEWTON_ASSET_CONTROL_REL
 ROOT_BODY_LABEL = "/humanoid/world"
 GRAVITY = 9.81
 
@@ -72,8 +74,24 @@ def sha256_file(path: Path, chunk: int = 1 << 24) -> str:
     return h.hexdigest()
 
 
-def load_prepare_stage(path: Path = CODEX_ASSET_MODULE):
-    """Path-import Codex's ``prepare_stage`` without modifying ``dropbear_control``."""
+def newton_asset_info(path: Path | None = None) -> dict:
+    """Which adapter file the plant imports: ``{"source", "path", "sha256"}`` (recorded in the plant report)."""
+    if path is None:
+        source, path = _paths.newton_asset_module()
+    else:
+        source, path = "explicit", Path(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"newton_dropbear_asset.py not found: {path}")
+    return {"source": source, "path": str(path), "sha256": sha256_file(path)}
+
+
+def load_prepare_stage(path: Path | None = None):
+    """Path-import Codex's ``prepare_stage`` read-only (default: ``paths.newton_asset_module()``)."""
+    if path is None:
+        path = _paths.newton_asset_module()[1]
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"newton_dropbear_asset.py not found: {path}")
     spec = importlib.util.spec_from_file_location("codex_newton_dropbear_asset", str(path))
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot import {path}")
@@ -326,7 +344,9 @@ class DropbearNewtonPlant:
         t0 = time.perf_counter()
         builder = newton.ModelBuilder()
         newton.solvers.SolverMuJoCo.register_custom_attributes(builder)
-        prepare_stage = load_prepare_stage()
+        asset = newton_asset_info()
+        self.report["newton_asset"] = asset
+        prepare_stage = load_prepare_stage(Path(asset["path"]))
         stage, changes = prepare_stage(usd)
         from pxr import UsdPhysics
 

@@ -11,7 +11,9 @@ edits ``.dropbear.env``.
 ``ISAAC_SIM_ROOT``      Isaac Sim install (default ``C:/isaac-sim`` on Windows, ``~/isaacsim`` on Linux)
 ``ISAACSIM_PYTHON``     Isaac Sim's python launcher (default ``<ISAAC_SIM_ROOT>/python.bat|python.sh``)
 ``DROPBEAR_UPSTREAM``   external clones: GMR, unitree_mujoco, lafan1, GR00T-WholeBodyControl (default ``../upstream``)
-``DROPBEAR_CONTROL_DIR`` clone of github.com/robit-man/dropbear_control (Newton plant adapter; ``../dropbear_control``)
+``DROPBEAR_CONTROL_DIR`` optional clone of dropbear_control (``../dropbear_control``; its tools/ no longer has the adapter)
+``DROPBEAR_TELEOP_DIR``  clone of github.com/Hyperspawn/dropbear_teleop (Newton USD adapter; ``../dropbear_teleop``)
+``DROPBEAR_NEWTON_ASSET`` explicit path to newton_dropbear_asset.py (overrides both clones)
 ``DROPBEAR_HF_CACHE``   Hugging Face cache for Kimodo / LLM2Vec (default ``$HF_HOME`` or ``~/.cache/huggingface``)
 ``DROPBEAR_FFMPEG``     ffmpeg executable (default: on PATH, else the one bundled with Isaac Sim)
 =====================  =========================================================================================
@@ -84,6 +86,39 @@ def dropbear_control_dir() -> Path:
     return _path("DROPBEAR_CONTROL_DIR", REPO_ROOT.parent / "dropbear_control")
 
 
+def dropbear_teleop_dir() -> Path:
+    return _path("DROPBEAR_TELEOP_DIR", REPO_ROOT.parent / "dropbear_teleop")
+
+
+NEWTON_ASSET_TELEOP_REL = Path("source") / "dropbear_teleop" / "newton_sim" / "newton_dropbear_asset.py"
+NEWTON_ASSET_CONTROL_REL = Path("tools") / "newton_dropbear_asset.py"
+
+
+def newton_asset_candidates() -> list[tuple[str, Path]]:
+    """Where the Newton USD adapter (``prepare_stage``) is looked for, in order.
+
+    ``$DROPBEAR_NEWTON_ASSET`` if set (and nothing else), else the legacy dropbear_control location, else
+    dropbear_teleop (the only public copy: robit-man/dropbear_control and its Hyperspawn fork never had the file).
+    """
+    explicit = setting("DROPBEAR_NEWTON_ASSET")
+    if explicit:
+        return [("DROPBEAR_NEWTON_ASSET", Path(explicit).expanduser())]
+    return [("DROPBEAR_CONTROL_DIR", dropbear_control_dir() / NEWTON_ASSET_CONTROL_REL),
+            ("DROPBEAR_TELEOP_DIR", dropbear_teleop_dir() / NEWTON_ASSET_TELEOP_REL)]
+
+
+def newton_asset_module() -> tuple[str, Path]:
+    """``(source, path)`` of the first existing adapter; FileNotFoundError naming every path tried."""
+    cands = newton_asset_candidates()
+    for source, path in cands:
+        if path.is_file():
+            return source, path
+    tried = "; ".join(f"{src}: {path}" for src, path in cands)
+    raise FileNotFoundError(
+        "newton_dropbear_asset.py not found (" + tried + "). Clone github.com/Hyperspawn/dropbear_teleop next to "
+        "this repository, or set DROPBEAR_TELEOP_DIR / DROPBEAR_NEWTON_ASSET (docs/INSTALL.md).")
+
+
 def hf_cache() -> Path:
     return _path("DROPBEAR_HF_CACHE", Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface"))
 
@@ -98,12 +133,20 @@ def ffmpeg() -> str:
     return hits[-1] if hits else "ffmpeg"
 
 
+def _asset_or_missing() -> str:
+    try:
+        return str(newton_asset_module()[1])
+    except FileNotFoundError:
+        return str(newton_asset_candidates()[-1][1])
+
+
 def describe() -> dict[str, str]:
     """All resolved settings (``python -m dropbear_wbc.paths`` prints them)."""
     return {"repo": str(REPO_ROOT), "env_file": str(ENV_FILE) + ("" if ENV_FILE.is_file() else " (absent)"),
             "DROPBEAR_USD": str(usd_path()), "DROPBEAR_ASSETS": str(assets_dir()),
             "ISAAC_SIM_ROOT": str(isaac_sim_root()), "ISAACSIM_PYTHON": isaac_python(),
             "DROPBEAR_UPSTREAM": str(upstream_dir()), "DROPBEAR_CONTROL_DIR": str(dropbear_control_dir()),
+            "DROPBEAR_TELEOP_DIR": str(dropbear_teleop_dir()), "DROPBEAR_NEWTON_ASSET": _asset_or_missing(),
             "DROPBEAR_HF_CACHE": str(hf_cache()), "DROPBEAR_FFMPEG": ffmpeg()}
 
 
