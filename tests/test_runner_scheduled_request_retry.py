@@ -68,8 +68,8 @@ def run(work: Path, arm_tick: int | None, extra=(), *, initial_arm=ArmState(0, 0
     finally:
         robot.running = False
         robot.join(timeout=5)
-    assert robot.error is None, robot.error
     summary = json.loads(sp.read_text(encoding="utf-8"))
+    assert robot.error is None, (robot.error, summary.get("error"))  # item 479: show the runner's own result too
     steps = [json.loads(line) for line in lp.read_text(encoding="utf-8").splitlines()]
     return rc, summary, steps
 

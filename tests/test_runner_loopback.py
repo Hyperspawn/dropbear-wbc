@@ -62,13 +62,23 @@ class FakeRobot(BindFirstRobot):
 
     STEP = 10  # lockstep ticks per runner step: 0.02 s policy step / 2 ms fixture tick
 
-    def at(self, tick: int, timeout_s: float = 20.0) -> None:
-        """Script side (lockstep): open the gate up to ``tick`` and block until the robot stands there."""
+    def at(self, tick: int, stall_s: float = 60.0) -> None:
+        """Script side (lockstep): open the gate up to ``tick`` and block until the robot stands there.
+
+        Item 479: no wall-clock budget for reaching ``tick``. The wait was 20 s from the robot thread's start, so it
+        also paid for the runner's start-up and every runner step before ``tick`` (60 steps for tick 600); a loaded
+        host could spend that before the runner even connected, and the script error then masked the runner's own
+        result. It now gives up only after ``stall_s`` without tick progress (the runner's --tick-stall-s in these
+        tests); a runner that exits or fails first ends the wait through ``running`` and reports its own error."""
         self.gate = tick
-        give_up = time.monotonic() + timeout_s
+        last, since = self.ticks, time.monotonic()
         while self.running and self.ticks < tick:
-            if time.monotonic() > give_up:
-                raise TimeoutError(f"fake robot stuck at tick {self.ticks} < {tick}")
+            now = time.monotonic()
+            if self.ticks != last:
+                last, since = self.ticks, now
+            elif now - since > stall_s:
+                raise TimeoutError(f"fake robot stuck at tick {self.ticks} < {tick} for {stall_s:.0f} s "
+                                   f"({self.cmds} runner commands received)")
             time.sleep(0.001)
         self.stages.append(tick)
 

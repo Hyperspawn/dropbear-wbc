@@ -46,6 +46,24 @@ def test_sim_arm_starts_disarmed_and_echoes_the_accepted_nonce():
                            "after": {"nonce": 7, "armed": 1}}
 
 
+def test_sim_arm_only_commands_from_a_state_published_with_the_arm_follow_it():
+    """Item 481: a LowCmd computed before the arm (the runner step in flight, or its wall-clock keepalive re-send of that
+    command) is not the first command that follows the arm."""
+    a = SimArm()
+    assert not a.follows_cmd(10**6)  # disarmed: nothing follows
+    ok, _ = a.arm(5, tick=150, follow_from=151)  # armed while the published state was tick 150
+    assert ok and a.follows
+    assert not a.follows_cmd(149) and not a.follows_cmd(150)
+    assert a.follows_cmd(151) and a.follows_cmd(160)
+    a.disarm(200)
+    assert not a.follows_cmd(300)
+    b = SimArm(7, armed=True)  # armed at start: every command follows
+    assert b.follows_cmd(0)
+    c = SimArm()
+    c.arm(3, tick=40)  # default follow_from = tick
+    assert not c.follows_cmd(39) and c.follows_cmd(40)
+
+
 @pytest.mark.parametrize("bad", [0, -1, 0x1_0000_0000, True, 1.0, "5", None])
 def test_sim_arm_rejects_invalid_nonces(bad):
     a = SimArm()
@@ -170,10 +188,17 @@ def run_sim2sim(tmp_path, monkeypatch, bridge_args, runner_args, script=None, ru
                                                              timeout_s=1.0))  # never the team lock
     rep = tmp_path / "bridge.json"
     res = {}
+    # Item 479: the lockstep wait lasts as long as the watchdog window (2000 ms, or the test's --watchdog-ms). It was
+    # 100 ms: a runner step delayed > 100 ms by host load let the bridge step 10 ticks without its command, so a
+    # scripted plant-tick event was seen one runner step early (sim2sim late-arm entry 0.30 s instead of 0.32 s in
+    # 12/60 runs under 64 busy loops). Now only a silent client (the watchdog) releases lockstep, i.e. after the runner
+    # exited, so every lockstep timeout must fall after the runner's last step (checked below; the count after exit
+    # varies with the exit damping burst and the watchdog, so ticks are checked, not the count).
+    wd = bridge_args[bridge_args.index("--watchdog-ms") + 1] if "--watchdog-ms" in bridge_args else "2000"
     bt = threading.Thread(target=lambda: res.__setitem__("bridge_rc", nb.main(
         ["--device", "cpu", "--cmd-port", "0", "--state-port", "0", "--lockstep-ticks", "10",
          "--duration", str(runner_duration + 0.5), "--max-wall-s", "60", "--watchdog-ms", "2000",
-         "--lockstep-timeout-ms", "100",
+         "--lockstep-timeout-ms", wd,
          "--status-every-s", "100", "--report", str(rep), *bridge_args])), daemon=True)
     bt.start()
     give_up = time.monotonic() + 20
@@ -189,7 +214,17 @@ def run_sim2sim(tmp_path, monkeypatch, bridge_args, runner_args, script=None, ru
                       "--connect-timeout-s", "20", "--tick-stall-s", "60", "--summary", str(sp), *runner_args])
     bt.join(timeout=60)
     assert not bt.is_alive(), "bridge did not finish"
-    return rc, json.loads(sp.read_text(encoding="utf-8")), json.loads(rep.read_text(encoding="utf-8")), holder["plant"]
+    b = json.loads(rep.read_text(encoding="utf-8"))
+    summ = json.loads(sp.read_text(encoding="utf-8"))
+    # Item 482: the runner's real last step (controller_time_s of its last state, ticks of 2 ms; it then sends its exit
+    # damping burst at that tick), not the nominal --duration: a runner that trips / fails / exits early by design ends
+    # sooner and the bridge's lockstep waits after that are the watchdog's business. Before the end every lockstep wait
+    # must have been answered; ~3 % of 10-frame bursts lost the bridge's last LowState on the conflated PUB/SUB pair
+    # and cost a 2000 ms timeout (watchdog trip) until the bridge re-published the state (--lockstep-resend-ms).
+    end_tick = round(summ["controller_time_s"] / 0.002)
+    early = [t for t in b["lockstep_timeout_ticks"] if t <= end_tick]
+    assert not early, f"bridge stepped without the runner's command at ticks {early} (runner's last step: tick {end_tick})"
+    return rc, summ, b, holder["plant"]
 
 
 def test_sim2sim_rearm_requires_and_checks_the_bridge_nonce(tmp_path, monkeypatch):

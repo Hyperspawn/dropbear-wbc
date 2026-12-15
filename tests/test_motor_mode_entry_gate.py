@@ -9,6 +9,7 @@ landing later stepped the joints straight to the hold pose. CPU only.
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,7 @@ import deploy_fixtures as fx
 import sdk_test_paths  # noqa: F401
 from dropbear_wbc.deploy.config import _fsm_from, hold_config
 from dropbear_wbc.deploy.fsm import DeployController, FsmState
-from dropbear_wbc.sdk import ArmState, LowState, motors
+from dropbear_wbc.sdk import ArmState, LowCmd, LowState, motors
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bridge_arm_nonce as B  # noqa: E402
@@ -151,22 +152,41 @@ def test_config_key():
 # ------------------------------------------------------------------ sim2sim: bridge without an arm record
 
 
-def _strip_arm(monkeypatch, wire):
+def _strip_arm(monkeypatch, wire, slow_cmd_ticks=(), slow_s=0.0):
+    """``slow_cmd_ticks``: the runner's LowCmd for these state ticks leaves ``slow_s`` late (once each), standing in for
+    a runner step delayed by host load (item 479)."""
     import dropbear_wbc.sdk.transport as TR
     orig = TR.ChannelPublisher.Write
+    pending = set(slow_cmd_ticks)
 
     def spy(self, msg, *a, **k):
         if isinstance(msg, LowState):
             msg.arm = None  # producer that arms / disarms but reports no arm record
             wire.append((int(msg.tick), int(msg.motor.mode.max())))
+        elif isinstance(msg, LowCmd):
+            tk = int(msg.tick)
+            if tk in pending:
+                pending.discard(tk)
+                time.sleep(slow_s)
         return orig(self, msg, *a, **k)
     monkeypatch.setattr(TR.ChannelPublisher, "Write", spy)
 
 
 def test_sim2sim_late_arm_without_arm_block_waits_then_enters(tmp_path, monkeypatch):
+    _late_arm_without_arm_block(tmp_path, monkeypatch)
+
+
+def test_sim2sim_late_arm_entry_does_not_depend_on_runner_step_delays(tmp_path, monkeypatch):
+    # item 479: runner steps around the arm (state ticks 130/140/150) each 0.3 s late, longer than the 100 ms lockstep
+    # wait the sim2sim harness used: the bridge then stepped 10 ticks without the runner's command and the arm was seen
+    # one runner step early (t_last 0.30 s). Lockstep now holds until the watchdog window, so sim time is unchanged.
+    _late_arm_without_arm_block(tmp_path, monkeypatch, slow_cmd_ticks=(130, 140, 150), slow_s=0.3)
+
+
+def _late_arm_without_arm_block(tmp_path, monkeypatch, **slow):
     af = tmp_path / "arm"
     wire = []
-    _strip_arm(monkeypatch, wire)
+    _strip_arm(monkeypatch, wire, **slow)
     rc, s, b, plant = B.run_sim2sim(tmp_path, monkeypatch, ["--arm-file", str(af)], ["--arm-wait-s", "5"],
                                     {150: lambda: af.write_text("arm 5\n")})
     assert rc == 0 and s["status"] == "executed"

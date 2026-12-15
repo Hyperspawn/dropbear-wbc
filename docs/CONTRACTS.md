@@ -813,6 +813,19 @@ needs these details to interoperate. They are additive; nothing above changes.
     `hyperspawnAutoArm = true` (:443) the next complete command re-arms with no nonce (`markHyperspawnCommand`,
     :1405-1408). That auto-arm is incompatible with (a)/(b): the `dropbear_hg-v1` HAL must run with
     `HyperspawnAutoArm:0` and arm only on `ID_ARM_REQ` (item 161). Tests: `tests/test_bridge_arm_nonce.py` (461 block).
+  - *Item 481 (which LowCmd follows an arm):* an `arm(N)` taken while state tick T is the newest published is
+    followed only by a LowCmd with `tick >= T + 1`, the first state published with the arm (`tick >= T` for an arm taken
+    before any state is out, or at start). A LowCmd computed before the arm, whether the client's step in flight or its
+    wall-clock keepalive re-send of that command (`policy_runner.py` :639-646, `stamp_ns 0`), is ignored like one sent
+    while disarmed (the client stays alive for the watchdog) and does not end damping / `mode 0`. Without the rule
+    the first `mode 1` state depended on host load (tick 159 instead of 161 in 4 of 11 runs under 64 busy loops).
+    The firmware must act on a LowCmd only if it was built from a state that carried the arm (the SDK tick echo).
+    Sim: `sdk/sim_arm.py` `SimArm.follows_cmd` / `follow_from`, `tools/newton_bridge.py` `apply` and `poll_arm`.
+  - *Item 482 (sim2sim lockstep):* the bridge re-publishes the current LowState (same tick) every
+    `--lockstep-resend-ms` (50) while it waits for the command of a lockstep tick, the mirror of the runner's LowCmd
+    keepalive. A ZMQ_CONFLATE PUB/SUB pair held back the last frame of a 10-frame burst in ~3 % of bursts until the next
+    send; the bridge then waited for the command and the runner for the state until `--lockstep-timeout-ms`. A client
+    must ignore a state whose tick it already handled (`policy_runner` steps only on `tick >= last + decim`).
   - *Item 465:* `motor.mode` (and `neck.mode`) is the HAL's per-motor "enabled and following LowCmd" flag, not a
     torque or gain flag. The HAL reports 1 for a slot as soon as it is armed (when it sends an `arm` block: `armed == 1`)
     and applying LowCmd `mode 1` on that slot, for any kp/kd, including the runner's Passive commands

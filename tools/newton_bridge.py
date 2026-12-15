@@ -108,6 +108,12 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--wait-timeout-s", type=float, default=300.0)
     ap.add_argument("--lockstep-ticks", type=int, default=0)
     ap.add_argument("--lockstep-timeout-ms", type=float, default=1000.0)
+    ap.add_argument("--lockstep-resend-ms", type=float, default=50.0,
+                    help="item 482: while lockstep waits for the command, re-publish the current LowState (same tick) "
+                         "every this many ms. A ZMQ_CONFLATE PUB/SUB pair loses the LAST frame of a burst in ~3 %% of "
+                         "10-frame bursts until the next send; with the lockstep bridge silent that frame never "
+                         "comes (client waits for the state, bridge for the command) until --lockstep-timeout-ms. "
+                         "The client's own keepalive covers the LowCmd direction. 0 = off")
     ap.add_argument("--no-sim-block", action="store_true", help="do not publish privileged sim ground truth")
     ap.add_argument("--sim-bodies", default="", help="comma-separated extra body names for the sim block")
     ap.add_argument("--trace", type=Path, default=None, help="write a per-tick trace (npz)")
@@ -335,13 +341,13 @@ def main(argv=None) -> int:
                        mode=np.ones(n, np.int32))
             plant.set_motor_command(cur["q"], cur["dq"], cur["tau"], cur["kp"], cur["kd"], cur["mode"])
 
-        def poll_arm(tick: int) -> None:
+        def poll_arm(tick: int, follow_from: int) -> None:
             """Item 451: apply the operator's arm mailbox; a disarm drops the plant into damping at once."""
             if sim_arm is None or args.arm_file is None:
                 return
             for line in take_arm_requests(args.arm_file):
                 was = sim_arm.follows
-                ok, why = sim_arm.apply_request(line, tick)
+                ok, why = sim_arm.apply_request(line, tick, follow_from=follow_from)
                 print(f"[bridge] arm request {line.strip()!r} at tick {tick}: {why} -> "
                       f"nonce={sim_arm.nonce} armed={sim_arm.armed}", flush=True)
                 if was and not sim_arm.follows and not damping:
@@ -363,7 +369,7 @@ def main(argv=None) -> int:
             print("[bridge] paused: waiting for the first LowCmd", flush=True)
             t_wait = time.perf_counter()
             while first_cmd is None and not stop["flag"]:
-                poll_arm(0)
+                poll_arm(0, 0)  # the state published right after carries the arm
                 pub.Write(lowstate(r0, published_mode(cur["mode"], True)))  # not following LowCmd yet
                 first_cmd = sub.Read(timeout=0.02)
                 if time.perf_counter() - t_wait > args.wait_timeout_s:
@@ -382,12 +388,16 @@ def main(argv=None) -> int:
         next_render = t_start
         status_ticks0, status_t0 = 0, t_start
         lockstep_timeouts = 0
+        lockstep_state_resends = 0
+        lockstep_timeout_ticks: list[int] = []  # first 50 ticks where lockstep gave up waiting (item 479)
+        lockstep_read_overruns: list[dict] = []  # item 482: LowCmd reads that returned > 250 ms past their timeout
 
         def apply(cmd: LowCmd) -> None:
             nonlocal damping, cmds_applied, last_cmd_tick, last_cmd_wall, cmds_ignored_disarmed
             now_ns = time.perf_counter_ns()
-            if sim_arm is not None and not sim_arm.follows:
-                # item 451: a disarmed HAL does not follow LowCmd; the client is alive (no watchdog), plant stays damped
+            if sim_arm is not None and not sim_arm.follows_cmd(cmd.tick):
+                # item 451: a disarmed HAL does not follow LowCmd; the client is alive (no watchdog), plant stays damped.
+                # Item 481: neither does an armed one for a command computed before the arm (cmd.tick < follow_from)
                 cmds_ignored_disarmed += 1
                 last_cmd_tick = cmd.tick
                 last_cmd_wall = time.perf_counter()
@@ -419,7 +429,7 @@ def main(argv=None) -> int:
                 report["stopped_by"] = "max_wall_s"
                 break
             t_tick = time.perf_counter()
-            poll_arm(plant.tick)
+            poll_arm(plant.tick, plant.tick + 1)  # state tick plant.tick is already out, without this arm
             cmd = sub.Read(timeout=0.0)
             if cmd is not None:
                 apply(cmd)
@@ -453,16 +463,41 @@ def main(argv=None) -> int:
                          and (time.perf_counter() - last_cmd_wall) * 1e3 <= args.watchdog_ms)
             if args.lockstep_ticks and r.tick % args.lockstep_ticks == 0 and (not damping or arm_alive):
                 deadline = time.perf_counter() + args.lockstep_timeout_ms * 1e-3
+                if args.max_wall_s:  # item 482: --max-wall-s bounds the run even inside a lockstep wait
+                    deadline = min(deadline, t_start + args.max_wall_s)
                 while True:
                     remaining = deadline - time.perf_counter()
-                    if remaining <= 0:
+                    if remaining <= 0 or stop["flag"]:
+                        if stop["flag"]:
+                            break
                         lockstep_timeouts += 1
+                        if len(lockstep_timeout_ticks) < 50:
+                            lockstep_timeout_ticks.append(int(r.tick))
+                        if lockstep_timeouts <= 5:
+                            print(f"[bridge] lockstep: no LowCmd with tick >= {r.tick} within "
+                                  f"{args.lockstep_timeout_ms:.0f} ms (last LowCmd tick {last_cmd_tick})", flush=True)
                         break
-                    c = sub.Read(timeout=remaining)
+                    resend_s = args.lockstep_resend_ms * 1e-3
+                    want_s = min(remaining, resend_s) if resend_s > 0 else remaining
+                    t_read = time.perf_counter()
+                    c = sub.Read(timeout=want_s)
+                    over_ms = (time.perf_counter() - t_read - want_s) * 1e3
+                    if over_ms > 250.0:
+                        # item 482: a poll that returned far past its timeout (seen once at 184 s under 64 busy
+                        # loops: tick 1310, tick_wall max 183852 ms). Logged, so the stall is visible in the report.
+                        lockstep_read_overruns.append({"tick": int(r.tick), "want_ms": round(want_s * 1e3, 3),
+                                                       "over_ms": round(over_ms, 1), "got_cmd": c is not None})
+                        print(f"[bridge] lockstep: LowCmd read at tick {r.tick} returned {over_ms:.0f} ms after its "
+                              f"{want_s * 1e3:.0f} ms timeout", flush=True)
                     if c is not None:
                         apply(c)
                         if c.tick >= r.tick:
                             break
+                    elif resend_s > 0 and not stop["flag"]:
+                        # item 482: no command for resend_s -> publish this tick's state again (a conflated PUB may
+                        # be holding the last frame of the burst; a client that already has the tick ignores it)
+                        pub.Write(lowstate(r, published_mode(cur["mode"], damping)))
+                        lockstep_state_resends += 1
             if viewer is not None and time.perf_counter() >= next_render:
                 viewer.begin_frame(plant.time_s)
                 viewer.log_state(plant.current_state())
@@ -504,6 +539,8 @@ def main(argv=None) -> int:
                                           "max": float(np.max(cmd_lat_ms)) if cmd_lat_ms else None},
                          "subscriber": sub.stats},
             "publisher": pub.stats, "watchdog_events": watchdog_events, "lockstep_timeouts": lockstep_timeouts,
+            "lockstep_timeout_ticks": lockstep_timeout_ticks, "lockstep_state_resends": lockstep_state_resends,
+            "lockstep_read_overruns": lockstep_read_overruns[:50],
             "final": {"root_pos_w": r.root_pos_w.tolist(), "root_quat_wxyz": r.root_quat_wxyz.tolist(),
                       "damping": damping, "finite": bool(plant.is_finite()),
                       "max_closure_residual_m": float(plant.closure_residuals_m().max())},

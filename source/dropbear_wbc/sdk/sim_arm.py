@@ -19,6 +19,9 @@ Semantics (sim choice; the firmware must confirm or change them, notes/451):
     * Item 461: the comm watchdog (no LowCmd for ``--watchdog-ms``) disarms (``disarm(source="watchdog")``): LowCmd
       that resumes afterwards is ignored until an operator ``arm`` with a fresh nonce. Same as the Hyperspawn ESP32
       firmware, whose command timeout calls ``requestStop`` (``playMode = false``).
+    * Item 481: only a LowCmd with ``tick >= follow_from`` (the first state tick published with the arm) follows an
+      arm (``follows_cmd``); an older command, e.g. the client's wall-clock keepalive re-send of a pre-arm command, is
+      ignored like a disarmed one.
     * While not armed the producer must not follow LowCmd and must report every motor ``mode 0`` (``follows``; the
       bridge holds damping, which publishes mode 0).
 
@@ -46,6 +49,7 @@ class SimArm:
         self.armed = 0
         self.reject_reused = bool(reject_reused)
         self.high = 0  # highest nonce accepted since power-on (item 461)
+        self.follow_from = 0  # item 481: first LowCmd.tick that follows the current arm (see follows_cmd)
         self.events: list[dict] = []
         if armed:
             ok, why = self.arm(nonce, tick=0, source="start")
@@ -61,13 +65,21 @@ class SimArm:
         """True while armed: the producer applies LowCmd and reports the commanded motor modes."""
         return self.armed == 1
 
+    def follows_cmd(self, cmd_tick: int) -> bool:
+        """Item 481: armed AND the command was computed from a state published with this arm (``cmd_tick >=
+        follow_from``). A LowCmd from a state published before the arm (a runner step in flight, or its wall-clock
+        keepalive re-send of that command) is not "the first LowCmd after the arm"; it must not end the damping /
+        mode 0 hold, or entry timing depends on host load."""
+        return self.armed == 1 and int(cmd_tick) >= self.follow_from
+
     def _log(self, tick: int, op: str, nonce, ok: bool, reason: str, source: str) -> tuple[bool, str]:
         self.events.append({"tick": int(tick), "op": op, "nonce": nonce, "ok": ok, "reason": reason, "source": source,
                             "after": self.state().to_wire()})
         return ok, reason
 
-    def arm(self, nonce, tick: int = 0, source: str = "api") -> tuple[bool, str]:
-        """HAL ``arm(nonce)``. Returns ``(ok, reason)``; ``reason`` is ``"armed"`` when accepted."""
+    def arm(self, nonce, tick: int = 0, source: str = "api", follow_from: int | None = None) -> tuple[bool, str]:
+        """HAL ``arm(nonce)``. Returns ``(ok, reason)``; ``reason`` is ``"armed"`` when accepted. ``follow_from``: the
+        tick of the first LowState published with the arm (default ``tick``); earlier commands do not follow (481)."""
         is_int = isinstance(nonce, (int, np.integer)) and not isinstance(nonce, bool)
         if not is_int or not 0 < int(nonce) <= NONCE_MAX:
             return self._log(tick, "arm", nonce if is_int else repr(nonce), False, "nonce_invalid", source)
@@ -76,6 +88,7 @@ class SimArm:
         if self.reject_reused and int(nonce) <= self.high:
             return self._log(tick, "arm", int(nonce), False, "nonce_not_increasing", source)
         self.nonce, self.armed = int(nonce), 1
+        self.follow_from = int(tick if follow_from is None else follow_from)
         self.high = max(self.high, int(nonce))
         return self._log(tick, "arm", int(nonce), True, "armed", source)
 
@@ -85,7 +98,8 @@ class SimArm:
         self.armed = 0
         return self._log(tick, "disarm", None, True, "disarmed" if was else "not_armed", source)
 
-    def apply_request(self, line: str, tick: int = 0, source: str = "file") -> tuple[bool, str]:
+    def apply_request(self, line: str, tick: int = 0, source: str = "file",
+                      follow_from: int | None = None) -> tuple[bool, str]:
         """Apply one mailbox line (``arm N`` / ``N`` / ``disarm``)."""
         words = line.strip().lower().split()
         if words == ["disarm"]:
@@ -94,7 +108,7 @@ class SimArm:
             words = words[1:]
         if len(words) == 1:
             try:
-                return self.arm(int(words[0], 0), tick, source)
+                return self.arm(int(words[0], 0), tick, source, follow_from)
             except ValueError:
                 pass
         return self._log(tick, "bad_request", line.strip(), False, "bad_request", source)
