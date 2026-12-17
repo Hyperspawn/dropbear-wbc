@@ -10,16 +10,20 @@ simulation is not success; a policy is better only if the numbers below say so.
 
 ## Before running anything
 
-1. Read `docs/CONTRACTS.md` section 0 (the plant) and the run's `run_info.json` next to the checkpoint. play.py
+1. Read `docs/CONTRACTS.md` section 0 (Ground rules) and 0.1-0.3 (the plant) and the run's `run_info.json` next to the checkpoint. play.py
    takes the calibration, actuator profile and target clamp from there. Do not override `--actuator_profile`
    unless the comparison needs it, and write down when you do.
-2. Isaac GPU jobs go through `python tools/gpu_lock_run.py` so two jobs never share the GPU (docs/QUICKSTART.md).
+2. Isaac GPU jobs go through the GPU lock so two jobs never share the GPU:
+   `python tools/gpu_lock_run.py --owner <name> --log <file> --timeout <s> -- <command>`. `--log` is required and
+   the child is killed after `--timeout` (default 3600 s), so set it above the run's length.
 3. Note the commit, checkpoint path and every flag. A result without them can't be compared later.
 
 ## 1. Library play, one env per clip
 
 For the task horizon, use the default reset-at-wrap mode (no `--continuous_loop`) and `--steps` at least the
-longest clip. For the published 94/138 comparison, use the QUICKSTART command (continuous loops, 1700 steps).
+longest clip. For the published 94/138 comparison, use the full 138-clip library, not the QUICKSTART public one (122 clips):
+`--motion_library data/motions_v6ts/libraries/accepted_v7gen.json --num_envs 138 --actuator_profile hw_v1ie
+--steps 1700 --continuous_loop`.
 Never mix the two in one table.
 
 ```bash
@@ -45,12 +49,15 @@ Quality warnings (jitter, lag, asymmetry, sway) go in the report but do not fail
 
 ## 3. Task horizon
 
+`tools/task_horizon.py` comes with PR #12; this step needs it merged.
+
 ```bash
 python tools/task_horizon.py <run>/play_<stamp>.json --json horizon.json
 ```
 
 Report the success horizon and the progress horizon with their 90 % intervals. When the tool returns no horizon,
-report the reason it gives (all clips pass, all fail, or longer clips are not harder). Do not extrapolate one.
+report the reason it gives (all clips pass, all fail, all clips the same length, or longer clips are not
+harder). Do not extrapolate one.
 
 ## Report
 
