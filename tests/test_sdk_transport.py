@@ -1,6 +1,7 @@
 """ZMQ round-trip tests for rt/lowcmd and rt/lowstate (CPU only, localhost, non-default ports)."""
 from __future__ import annotations
 
+import socket
 import time
 
 import numpy as np
@@ -11,9 +12,23 @@ from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, Chann
 from dropbear_wbc.sdk.types import LowCmd, LowState, MotorCmdBlock
 
 
-def _endpoints(offset: int) -> Endpoints:
-    # Ports away from the contract defaults so tests never collide with a running bridge.
-    return Endpoints(cmd_port=46555 + offset, state_port=46556 + offset)
+def _free_ports(n: int = 2) -> list[int]:
+    socks = [socket.socket() for _ in range(n)]  # all open at once so the ports are distinct
+    try:
+        for s in socks:
+            s.bind(("127.0.0.1", 0))
+        return [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            s.close()
+
+
+def _endpoints() -> Endpoints:
+    # OS-picked free ports: fixed ones in the 46xxx range sat inside Linux's ephemeral range and now and then were
+    # already taken by an outgoing connection on CI (ZMQError: Address already in use). Also never the contract
+    # defaults, so a running bridge can't collide.
+    cmd, state = _free_ports()
+    return Endpoints(cmd_port=cmd, state_port=state)
 
 
 def _wait_connected(pub, sub, make_msg, timeout=3.0):
@@ -28,7 +43,7 @@ def _wait_connected(pub, sub, make_msg, timeout=3.0):
 
 
 def test_lowcmd_lowstate_roundtrip_through_zmq():
-    ep = _endpoints(0)
+    ep = _endpoints()
     robot_state_pub = ChannelPublisher(LOWSTATE, LowState, endpoints=ep, role="robot")
     robot_cmd_sub = ChannelSubscriber(LOWCMD, LowCmd, endpoints=ep, role="robot")
     client_state_sub = ChannelSubscriber(LOWSTATE, LowState, endpoints=ep, role="client")
@@ -55,7 +70,7 @@ def test_lowcmd_lowstate_roundtrip_through_zmq():
 
 
 def test_latest_message_semantics_and_nonblocking():
-    ep = _endpoints(10)
+    ep = _endpoints()
     pub = ChannelPublisher(LOWSTATE, LowState, endpoints=ep, role="robot")
     sub = ChannelSubscriber(LOWSTATE, LowState, endpoints=ep, role="client")
     pub.Init()
@@ -81,7 +96,7 @@ def test_latest_message_semantics_and_nonblocking():
 
 
 def test_handler_thread_and_bad_frames_counted():
-    ep = _endpoints(20)
+    ep = _endpoints()
     pub = ChannelPublisher(LOWCMD, LowCmd, endpoints=ep, role="client")
     received: list[int] = []
     sub = ChannelSubscriber(LOWCMD, LowCmd, endpoints=ep, role="robot")
@@ -108,7 +123,7 @@ def test_wrong_channel_type_rejected():
 
 
 def test_topic_filtering():
-    ep = _endpoints(30)
+    ep = _endpoints()
     # A stray publisher on the state port with a different topic must not be received.
     from dropbear_wbc.sdk.transport import ZmqPublisher
     stray = ZmqPublisher(ep.for_channel(LOWSTATE), "rt/other", bind=True)
@@ -126,7 +141,7 @@ def test_topic_filtering():
 def test_latest_wins_is_deterministic_on_bursts():
     """20-frame burst > SNDHWM: the newest frame must win every time (was 62-74 % before CONFLATE, notes/202)."""
     for i in range(25):
-        ep = _endpoints(40 + i)
+        ep = _endpoints()
         pub = ChannelPublisher(LOWSTATE, LowState, endpoints=ep, role="robot")
         sub = ChannelSubscriber(LOWSTATE, LowState, endpoints=ep, role="client")
         pub.Init()
@@ -147,7 +162,7 @@ def test_reader_stall_does_not_return_stale_state():
     """Publisher at 500 Hz, reader stalls 400 ms: the next Read must be fresh (was 286 ms old, notes/202)."""
     import threading
 
-    ep = _endpoints(80)
+    ep = _endpoints()
     pub = ChannelPublisher(LOWSTATE, LowState, endpoints=ep, role="robot")
     sub = ChannelSubscriber(LOWSTATE, LowState, endpoints=ep, role="client")
     pub.Init()
