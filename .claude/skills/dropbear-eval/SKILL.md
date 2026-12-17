@@ -57,7 +57,8 @@ python tools/task_horizon.py <run>/play_<stamp>.json --json horizon.json
 
 Report the success horizon and the progress horizon with their 90 % intervals. When the tool returns no horizon,
 report the reason it gives (all clips pass, all fail, all clips the same length, or longer clips are not
-harder). Do not extrapolate one.
+harder). Do not extrapolate one. If it prints `skipped N clips longer than the run`, those clips never reached
+their end; rerun the play with `--steps` at least the longest clip rather than reporting the horizon without them.
 
 ## Report
 
