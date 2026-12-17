@@ -41,7 +41,7 @@ length): 6.9 / 3.6 mm clear now (finite elements and the moving-parts check in d
 - **To buy:** 10 × X8-120, 4 × X10-200 and 4 × X6-60. At market prices that is about $12,000 (10 × $645,
   4 × ~$899 and 4 × $490).
 - **Freed:** the 4 CEM-60s, the 4 X10 1:7s and 8 of the 12 X8 Pros, as spares or for the hands later.
-- **Mass:** the sim robot is 59.6 kg on `hw_final`, against 54.9 kg on Build B (`hw_v4`). Both are CAD masses plus the
+- **Mass:** the sim robot is 59.5 kg on `hw_final`, against 54.9 kg on Build B (`hw_v4`). Both are CAD masses plus the
   motor swaps; the real robot will be heavier.
 - **In the CAD** (dropbear_cad `docs/CAD_FINAL_HARDWARE.md`, `out/cad/REPORT.md`): every motor slot has new or
   re-machined brackets, checked for strength and through 17 recorded motions:
