@@ -231,12 +231,21 @@ class DropbearFlatEnvCfg(TrackingEnvCfg):
         from isaaclab.managers import EventTermCfg as EventTerm
         from isaaclab.managers import SceneEntityCfg
 
-        from dropbear_wbc.robots.hw_motor_specs import ARMATURE_DR_CRITICAL_JOINTS, HW_PROFILE_MAPS, armature_dr_ranges
+        from dropbear_wbc.robots.hw_motor_specs import (
+            ARMATURE_DR_CRITICAL_JOINTS,
+            HW_PROFILE_MAPS,
+            HW_PROFILE_OPTIONS,
+            armature_dr_ranges,
+            profile_armature_dr_ranges,
+        )
         from dropbear_wbc.tasks.tracking import mdp
 
         if self.actuator_profile not in HW_PROFILE_MAPS:
             raise ValueError(f"armature DR needs an hw_* profile, not {self.actuator_profile!r}")
-        ranges = armature_dr_ranges(HW_PROFILE_MAPS[self.actuator_profile], joints=ARMATURE_DR_CRITICAL_JOINTS)
+        if HW_PROFILE_OPTIONS.get(self.actuator_profile, {}).get("armature_dr"):
+            ranges = profile_armature_dr_ranges(self.actuator_profile)  # the profile's own DR set (hw_final_armdr)
+        else:
+            ranges = armature_dr_ranges(HW_PROFILE_MAPS[self.actuator_profile], joints=ARMATURE_DR_CRITICAL_JOINTS)
         self.events.armature_dr = EventTerm(
             func=mdp.randomize_joint_armature,
             mode="reset",

@@ -315,6 +315,7 @@ HW_PROFILE_MAPS: dict[str, str] = {
     "hw_v4": "v4_2026_10_16",
     "hw_v4_arms": "v4_arms_2026_10_20",  # Build B + X8-120 shoulders (sim study)
     "hw_final": "final_2026_11_29",  # THE FINAL BUILD (docs/ACTUATORS.md section 1)
+    "hw_final_armdr": "final_2026_11_29",  # hw_final + knee / shoulder pitch armature DR (train with this one)
     # the same two profiles with the power-consistent CEM-60 line (notes/213): replay hw_cem6 / hw_v2ie policies here
     "hw_cem6_p330": "cem6_p330_2026_10_20",
     "hw_v2ie_p330": "vendor_p330_2026_10_20",
@@ -339,6 +340,12 @@ HW_PROFILE_OPTIONS["hw_cem6"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_v4"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_v4_arms"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
 HW_PROFILE_OPTIONS["hw_final"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v1ie"])
+# hw_final with the knee + shoulder pitch armature randomised (X10-200 inertia not settled, ARMATURE_DR_MODEL_RANGES).
+# All joints stay on DatasheetMotor: the range starts at hw_final's own armature, so explicit PD is never softer.
+HW_PROFILE_OPTIONS["hw_final_armdr"] = {**copy.deepcopy(HW_PROFILE_OPTIONS["hw_final"]), "armature_dr": True,
+                                        "armature_dr_joints": ("LL_knee_actuator_joint", "RL_knee_actuator_joint",
+                                                               "LH_yaw", "RH_yaw"),
+                                        "armature_dr_implicit": ()}
 HW_PROFILE_OPTIONS["hw_cem6_p330"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_cem6"])
 HW_PROFILE_OPTIONS["hw_v2ie_p330"] = copy.deepcopy(HW_PROFILE_OPTIONS["hw_v2ie"])
 """Extra ``make_hw_motor_groups`` options per profile (docs/ISSUES.md #11: 50 Hz targets stepped into a 200 Hz PD
@@ -374,7 +381,8 @@ SMALL_MOTOR_BODY: dict[str, str] = {
 }
 BASE_ARM_MAP = "user_2026_09_25"
 """The arm motors the plant USD and the real robot have (X10 1:7 shoulder pitch, X8 Pro elsewhere)."""
-MASS_OFFSET_PROFILES: tuple[str, ...] = ("hw_cem6", "hw_v4", "hw_v4_arms", "hw_cem6_p330", "hw_final")
+MASS_OFFSET_PROFILES: tuple[str, ...] = ("hw_cem6", "hw_v4", "hw_v4_arms", "hw_cem6_p330", "hw_final",
+                                        "hw_final_armdr")
 """Profiles whose plant mass carries the real motors (twin v3). hw_v2ie_p330 stays on the hw_v2ie plant mass."""
 
 RATED_POWER_W: dict[str, float] = {"EPS-CEM-60-V2": 330.0, "EPS-CEM-60-V2-50to1": 330.0, "EPS-CEM-60-V2-P330": 330.0}
@@ -483,6 +491,16 @@ ARMATURE_DR_PHYSICS_DT: float = 0.005
 ARMATURE_DR_SAFE_DT: float = 0.0025
 """Halving the physics step (and doubling decimation to keep 50 Hz) also stabilises explicit PD at the alt armature."""
 
+ARMATURE_DR_MODEL_RANGES: dict[str, tuple[float, float]] = {
+    # X10-200 (V4.1): the sheet's "Moment of Inertia 0.003387 kg*m^2" read as rotor x ratio gives a 1.69 kg*cm^2 rotor
+    # and 0.0677 kg*m^2 at the output (the twin's value, MOTOR_MODELS). The X10 V3 rotor (5.675 kg*cm^2, the
+    # RMD-X10-V3-1:7 row) at 20:1 gives 0.227. Read as the rotor itself it would be 1.35, bigger than an X15-450's, so
+    # that end is left out. Randomise over 0.0677..0.227 until a spin-down test on the real motor settles it.
+    "RMD-X10-P20-200-V4.1": (1.69e-4 * 20**2, 5.675e-4 * 20**2),
+}
+"""Motor model -> (lo, hi) armature [kg*m^2] for DR, used in place of the (alt, datasheet) reads of
+:func:`armature_dr_ranges` where the catalog reading is in doubt above the datasheet value, not below it."""
+
 LATENCY_STEPS: tuple[int, int] = (0, 2)
 """Position-target delay range in physics steps (dt 5 ms -> 0-10 ms: ESP32 + CAN round trip, unmeasured)."""
 FRICTION_SCALE_RANGE: tuple[float, float] = (0.5, 1.5)
@@ -530,13 +548,20 @@ def link_inertia_at_rest(joint: str, datasheet_path: str | None = None) -> float
 def armature_dr_ranges(map_name: str = "user_2026_09_25",
                        joints: tuple[str, ...] | list[str] | None = None) -> dict[str, tuple[float, float]]:
     """Per-joint (alt, datasheet) armature range for log-uniform DR (notes/13 T2). Skips motors with no alt (CEM-60).
-    Default ``joints`` = :data:`ARMATURE_DR_CRITICAL_JOINTS`."""
+    Motors in :data:`ARMATURE_DR_MODEL_RANGES` use that range instead. Default ``joints`` =
+    :data:`ARMATURE_DR_CRITICAL_JOINTS`."""
     params = joint_hw_params(map_name)
     want = list(joints) if joints is not None else list(ARMATURE_DR_CRITICAL_JOINTS)
     out: dict[str, tuple[float, float]] = {}
     for name in want:
         if name not in params:
             raise ValueError(f"unknown joint {name!r} for map {map_name!r}")
+        if params[name]["model"] in ARMATURE_DR_MODEL_RANGES:
+            lo, hi = ARMATURE_DR_MODEL_RANGES[params[name]["model"]]
+            if not (0.0 < lo < hi):
+                raise ValueError(f"{name}: armature DR needs 0 < lo < hi, got {lo}, {hi}")
+            out[name] = (float(lo), float(hi))
+            continue
         alt, arm = params[name]["armature_alt"], float(params[name]["armature"])
         if alt is None:
             continue
@@ -545,6 +570,16 @@ def armature_dr_ranges(map_name: str = "user_2026_09_25",
             raise ValueError(f"{name}: armature DR needs 0 < alt < datasheet, got {lo}, {hi}")
         out[name] = (lo, hi)
     return out
+
+
+def profile_armature_dr_ranges(profile: str) -> dict[str, tuple[float, float]]:
+    """Armature DR ranges of an ``hw_*`` profile with ``armature_dr``: its ``armature_dr_joints`` option, else the
+    :data:`ARMATURE_DR_CRITICAL_JOINTS`. Empty for profiles without armature DR."""
+    opts = HW_PROFILE_OPTIONS.get(profile, {})
+    if not opts.get("armature_dr"):
+        return {}
+    joints = opts.get("armature_dr_joints", ARMATURE_DR_CRITICAL_JOINTS)
+    return armature_dr_ranges(HW_PROFILE_MAPS[profile], joints=joints)
 
 
 def explicit_pd_spectral_radius(kp: float, kd: float, inertia: float, dt: float = ARMATURE_DR_PHYSICS_DT) -> float:

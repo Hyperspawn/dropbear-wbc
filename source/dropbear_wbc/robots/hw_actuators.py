@@ -231,6 +231,8 @@ def make_hw_motor_groups(map_name: str = "user_2026_09_25", *, randomize: bool =
                          stop_model: bool = False,
                          knee_band: tuple[float, float] | None = None,
                          armature_dr: bool = False,
+                         armature_dr_joints: tuple[str, ...] | list[str] | None = None,
+                         armature_dr_implicit: tuple[str, ...] | list[str] | None = None,
                          kd_side: str | None = None) -> dict:
     """One :class:`DatasheetMotorCfg` group per motor model of ``map_name`` (group name ``hw_<model>``).
     ``gain_overrides``: motor name -> (kp, kd_FIELD) replacing the role gains (checked against the motion-mode limits).
@@ -239,7 +241,9 @@ def make_hw_motor_groups(map_name: str = "user_2026_09_25", *, randomize: bool =
     ``armature_dr``: put :data:`ARMATURE_DR_IMPLICIT_JOINTS` on ImplicitActuator (stable at the alt armature under
     explicit 5 ms PD) and leave the rest on DatasheetMotor; callers must also install the armature DR EventTerm
     (``DropbearFlatEnvCfg.enable_armature_dr``). The explicit stop model and the knee band act on the DatasheetMotor
-    groups only: with ``armature_dr`` the implicit joints (calves, wrist roll) keep PhysX's rigid limits."""
+    groups only: with ``armature_dr`` the implicit joints (calves, wrist roll) keep PhysX's rigid limits.
+    ``armature_dr_joints`` / ``armature_dr_implicit``: the profile's DR set and its ImplicitActuator subset (defaults:
+    the notes/13 critical and implicit sets). An empty implicit set keeps every joint on DatasheetMotor."""
     from .hw_motor_specs import (
         STOP_MODEL,
         _check_motion_mode_gains,
@@ -257,7 +261,8 @@ def make_hw_motor_groups(map_name: str = "user_2026_09_25", *, randomize: bool =
         _check_motion_mode_gains(name, float(kp), float(kd), kd_side=side)
         params[name] = _with_gains(params[name], float(kp), float(kd), side)
 
-    plan = (armature_dr_group_plan(map_name, gain_overrides=gain_overrides, kd_side=side)
+    plan = (armature_dr_group_plan(map_name, gain_overrides=gain_overrides, kd_side=side,
+                                   critical=armature_dr_joints, implicit=armature_dr_implicit)
             if armature_dr else None)
     by_model: dict[str, list[str]] = {}
     if plan is None:
@@ -316,7 +321,7 @@ def make_hw_motor_groups(map_name: str = "user_2026_09_25", *, randomize: bool =
             if knees:  # an elastic beside each knee motor, pulling the crank back toward a straight knee
                 groups[key].spring_stiffness = {j: (float(knee_band[0]) if j in knees else 0.0) for j in joints}
                 groups[key].spring_engage = {j: (math.radians(float(knee_band[1])) if j in knees else 0.0) for j in joints}
-    if plan is not None:
+    if plan is not None and plan["implicit"]:
         # one ImplicitActuator group for the T3-unstable joints (calves + wrist roll)
         joints = list(plan["implicit"])
         groups["hw_armdr_implicit"] = ImplicitActuatorCfg(
