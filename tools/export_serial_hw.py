@@ -38,15 +38,24 @@ def main(argv=None) -> int:
     xml = sh.SERIAL_XML.read_text()
     sha = hashlib.sha256(sh.SERIAL_XML.read_bytes()).hexdigest()
     a.out.mkdir(parents=True, exist_ok=True)
-    (a.out / f"dropbear_serial_{prof}.xml").write_text(sh.hw_mjcf_text(xml, sur, a.map))
+    # motor-swap masses (hw_motor_specs.MASS_OFFSET_PROFILES): the plant carries them, so the export does too
+    offs = sh.serial_mass_offsets(prof)
+    hw_xml = sh.hw_mjcf_text(xml, sur, a.map)
+    if offs:
+        hw_xml = sh.apply_mass_offsets_xml(hw_xml, offs).replace(
+            "Kinematics and masses are unchanged.",
+            f"Kinematics unchanged; masses carry this profile's motor swap ({sum(offs.values()):+.2f} kg, "
+            f"per body in the .json mass_offsets_kg).", 1)
+    (a.out / f"dropbear_serial_{prof}.xml").write_text(hw_xml)
     meta = {"schema": "dropbear-serial-hw-surrogate-v1", "source_xml_sha256": sha, "map": a.map, "profile": prof,
             "method": "J = dm/ds at standing_semantic_pos; effort = sum|J| x peak|rated; velocity = min no_load/|J|; "
                       "armature = sum J^2 rotor N^2; kp/kd = sum J^2 HW_GAINS",
-            "joints": sur, "legacy": sh.legacy_surrogates(jac, si)}
+            "mass_offsets_kg": offs, "joints": sur, "legacy": sh.legacy_surrogates(jac, si)}
     (a.out / f"dropbear_serial_{prof}.json").write_text(json.dumps(meta, indent=1))
     if not a.no_urdf:
         import mujoco
         model = mujoco.MjModel.from_xml_path(str(sh.SERIAL_XML))
+        sh.apply_mass_offsets_model(model, offs)
         (a.out / f"dropbear_serial_{prof}.urdf").write_text(sh.urdf_text(model, sur, a.map, sha))
     worst = max(si, key=lambda j: meta["legacy"][j]["effort"] / sur[j]["effort_peak"])
     print(f"[export_serial_hw] {prof}: wrote xml/json{'' if a.no_urdf else '/urdf'} -> {a.out}; worst legacy/hw "
