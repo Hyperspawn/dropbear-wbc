@@ -3,7 +3,8 @@
 docs/BENCH_LEG.md has the tests. This drives ONE motor through ``rt/lowcmd`` with the profile for the test, disables
 every other motor, and records ``rt/lowstate`` to ``<out>/<joint>__<test>.csv`` (t, q_cmd, q, dq, tau, kp, kd).
 
-    # dry run against the sim bridge on this machine (tools/newton_bridge.py), the default host
+    # dry run against the sim bridge on this machine, the default host
+    python tools/newton_bridge.py --fixed-base --motor-profile hw_final
     python tools/bench_leg_run.py friction --joint LL_knee_actuator_joint --out bench/sim/
     # print the profile only, nothing is sent
     python tools/bench_leg_run.py delay --joint LL_knee_actuator_joint --plan-only

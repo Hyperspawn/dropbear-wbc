@@ -56,9 +56,14 @@ other motor, and records `rt/lowstate` into the log format below. Run it against
 host, 127.0.0.1), so the fit tool can be checked on logs from the twin itself before any real motor moves.
 
 ```
+python tools/newton_bridge.py --fixed-base --motor-profile hw_final                 # sim bridge, robot hanging
 python tools/bench_leg_run.py delay --joint LL_knee_actuator_joint --plan-only     # print the profile, send nothing
 python tools/bench_leg_run.py delay --joint LL_knee_actuator_joint --out bench/sim/
 ```
+
+`--fixed-base` hangs the robot so a disabled leg cannot drop it. In the bridge the motor moves the real leg under
+gravity, not the 0.01 kg·m² test arm, so its inertia and friction numbers will not match the table below. Delay,
+kd side and the torque-speed line should. Without `--motor-profile` the bridge runs the legacy PD, not the twin.
 
 It keeps every target 0.1 rad inside the motor's travel, refuses gains past the motion-mode limits, stops and
 disables the motor when the tracking error passes 0.3 rad or the state stream goes quiet for 0.1 s, and needs
