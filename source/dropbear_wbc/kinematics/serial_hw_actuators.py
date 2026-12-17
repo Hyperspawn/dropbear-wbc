@@ -112,6 +112,57 @@ def hw_mjcf_text(xml_text: str, sur: dict[str, dict], map_name: str) -> str:
     return out.replace("<compiler", note + "  <compiler", 1)
 
 
+def serial_mass_offsets(profile: str, meta_path: str | Path = SERIAL_META) -> dict[str, float]:
+    """Motor-swap mass change [kg] per serial body for ``profile``: :func:`hw_motor_specs.motor_mass_offsets` (plant USD
+    bodies) summed onto the serial body each USD body is lumped into (``segment_assignment``). Empty for profiles
+    whose plant keeps the CAD motor masses, so their exports stay as they were."""
+    usd = hw.motor_mass_offsets(profile)
+    if not usd:
+        return {}
+    assign = json.loads(Path(meta_path).read_text())["segment_assignment"]
+    out: dict[str, float] = {}
+    for body, d in usd.items():
+        if body not in assign:
+            raise KeyError(f"motor body {body!r} has no serial body in {meta_path}")
+        sb = assign[body]["serial_body"]
+        out[sb] = out.get(sb, 0.0) + float(d)
+    return {b: round(d, 4) for b, d in out.items() if abs(d) > 1e-9}
+
+
+def apply_mass_offsets_xml(xml_text: str, offsets: dict[str, float]) -> str:
+    """Add ``offsets`` [kg] to each serial body's mass; its inertia scales by the same factor and its COM stays put
+    (first order, as the plant puts each motor's whole difference on one body)."""
+    for body, d in offsets.items():
+        pat = re.compile(r'(<body name="' + re.escape(body) + r'"[^>]*>\s*(?:<freejoint[^>]*/>\s*)?<inertial [^>]*?mass=")'
+                         r'([^"]+)("[^>]*?fullinertia=")([^"]+)(")')
+        mo = pat.search(xml_text)
+        if mo is None:
+            raise KeyError(f"no inertial for serial body {body!r}")
+        m0 = float(mo.group(2))
+        m1 = m0 + d
+        if m1 <= 0.0:
+            raise ValueError(f"{body}: mass {m0} + {d} <= 0")
+        k = m1 / m0
+        inertia = " ".join(f"{float(x) * k:.9g}" for x in mo.group(4).split())
+        xml_text = xml_text[:mo.start()] + mo.group(1) + f"{m1:.6f}" + mo.group(3) + inertia + mo.group(5) + \
+            xml_text[mo.end():]
+    return xml_text
+
+
+def apply_mass_offsets_model(model, offsets: dict[str, float]) -> None:
+    """Same as :func:`apply_mass_offsets_xml` on a compiled MjModel (for :func:`urdf_text`)."""
+    import mujoco
+
+    for body, d in offsets.items():
+        b = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body)
+        if b < 0:
+            raise KeyError(f"no serial body {body!r}")
+        m0 = float(model.body_mass[b])
+        k = (m0 + d) / m0
+        model.body_mass[b] = m0 + d
+        model.body_inertia[b] = model.body_inertia[b] * k
+
+
 def _rpy(r: np.ndarray) -> tuple[float, float, float]:
     """URDF fixed-axis roll-pitch-yaw for R = Rz(y) Ry(p) Rx(r)."""
     p = math.asin(-max(-1.0, min(1.0, r[2, 0])))
