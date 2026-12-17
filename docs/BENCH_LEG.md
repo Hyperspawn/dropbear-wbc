@@ -65,10 +65,14 @@ python tools/bench_leg_run.py delay --joint LL_knee_actuator_joint --out bench/s
 gravity, not the 0.01 kg·m² test arm, so its inertia and friction numbers will not match the table below. Delay,
 kd side and the torque-speed line should. Without `--motor-profile` the bridge runs the legacy PD, not the twin.
 
-It keeps every target 0.1 rad inside the motor's travel, refuses gains past the motion-mode limits, stops and
-disables the motor when the tracking error passes 0.3 rad or the state stream goes quiet for 0.1 s, and needs
-`--armed` for any host that is not this machine. B3 replays a clip slice from `--from-csv`; B6 has no profile, since
-it needs someone watching torque and temperature.
+It keeps every target finite and 0.1 rad inside the motor's travel, refuses jumps over 0.1 rad per sample and
+replays over 6 rad/s, refuses gains past the motion-mode limits, and will not start unless the motor reads inside its
+stops. It settles to the first target at 0.5 rad/s at most. From then on it disables the motor when the tracking
+error passes 0.3 rad, the joint leaves its stops, or no new state tick arrives for 0.1 s. Without `--armed` it needs
+127.0.0.1 and a state stream with the simulator block, which hardware never sends, so a tunnel or gateway on the
+same machine can't reach a real motor by mistake. B3 replays a clip slice from `--from-csv`; B6 has no profile, since
+it needs someone watching torque and temperature. The robot-side command watchdog is still the real backstop: the
+runner's DISABLE on exit can't arrive if the link is what failed.
 
 ## Logs
 
