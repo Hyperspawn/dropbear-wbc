@@ -31,6 +31,7 @@
 | [SDK](SDK.md) | `dropbear_hg-v1` SDK, Newton bridge, policy runner, sim-to-sim |
 | [TELEOP](TELEOP.md) | XR / keyboard arm teleoperation |
 | [GROOT](GROOT.md) | GR00T tabletop push task and dataset |
+| [SINGLE_GPU_TRACKER](SINGLE_GPU_TRACKER.md) | plan and pass tests for training the library tracker on one GPU (serial surrogate, MuJoCo Warp plant) |
 | [SERIAL_MODEL_AND_GMR](SERIAL_MODEL_AND_GMR.md) | the derived serial MJCF, GMR retargeting, SONIC compatibility |
 | [BREV](BREV.md) | cloud training: instance, setup, data sync, run queues, the budget watchdog |
 | [HF_MODEL_CARD](HF_MODEL_CARD.md) | the Hugging Face card: published policies, their training data and licenses |
