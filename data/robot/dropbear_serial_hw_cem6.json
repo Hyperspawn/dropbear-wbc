@@ -3,7 +3,7 @@
  "source_xml_sha256": "1564a82c6fcc7f105bddcc10c8b20cb232562aaf7ebe6c9553121dc028ca56fb",
  "map": "cem6_2026_10_16",
  "profile": "hw_cem6",
- "method": "J = dm/ds at standing_semantic_pos; effort = sum|J| x peak|rated; velocity = min no_load/|J|; armature = sum J^2 rotor N^2; kp/kd = sum J^2 HW_GAINS",
+ "method": "J = dm/ds at standing_semantic_pos; effort = sum|J| x peak|rated; velocity = min no_load/|J|; knee/elbow (lut1d): effort at the lowest and velocity at the highest |dm/ds| over the range, stand value in effort_peak_stand; armature = sum J^2 rotor N^2; kp/kd = sum J^2 x HW_GAINS with the profile's gain_overrides",
  "mass_offsets_kg": {
   "pelvis": -1.54,
   "left_hip_yaw_link": -1.54,
@@ -83,15 +83,16 @@
    }
   },
   "left_knee": {
-   "effort_peak": 41.86154570092471,
-   "effort_rated": 33.48923656073977,
-   "velocity": 15.009444113863173,
+   "effort_peak": 34.75749557252441,
+   "effort_rated": 27.80599645801953,
+   "velocity": 11.388105250374242,
    "armature": 0.019626756894870808,
    "kp": 155.76791186405404,
    "kd": 1.5576791186405403,
    "motors": {
     "LL_knee_actuator_joint": "EPS-CEM-60-V2"
-   }
+   },
+   "effort_peak_stand": 41.86154570092471
   },
   "left_ankle_pitch": {
    "effort_peak": 55.820560367034204,
@@ -118,15 +119,16 @@
    }
   },
   "left_elbow": {
-   "effort_peak": 5.190099161504238,
-   "effort_rated": 2.0760396646016948,
-   "velocity": 80.70751385771148,
+   "effort_peak": 4.731839126176224,
+   "effort_rated": 1.8927356504704895,
+   "velocity": 61.76188128784496,
    "armature": 0.0011869576657504671,
-   "kp": 2.1549703444997585,
-   "kd": 0.08619881377999035,
+   "kp": 8.619881377999034,
+   "kd": 0.1723976275599807,
    "motors": {
     "LH_elbow_joint": "RMD-X8-Pro-V2-1:9"
-   }
+   },
+   "effort_peak_stand": 5.190099161504238
   },
   "left_wrist_roll": {
    "effort_peak": 25.00000039130053,
@@ -212,15 +214,16 @@
    }
   },
   "right_knee": {
-   "effort_peak": 41.33572830388871,
-   "effort_rated": 33.068582643110965,
-   "velocity": 15.200374022655089,
+   "effort_peak": 33.97961262760256,
+   "effort_rated": 27.18369010208205,
+   "velocity": 11.517187606414637,
    "armature": 0.01913679526542455,
    "kp": 151.87932750336944,
    "kd": 1.5187932750336943,
    "motors": {
     "RL_knee_actuator_joint": "EPS-CEM-60-V2"
-   }
+   },
+   "effort_peak_stand": 41.33572830388871
   },
   "right_ankle_pitch": {
    "effort_peak": 55.873142599734834,
@@ -247,15 +250,16 @@
    }
   },
   "right_elbow": {
-   "effort_peak": 4.932392507820543,
-   "effort_rated": 1.9729570031282173,
-   "velocity": 84.92430384156285,
+   "effort_peak": 4.506192142264306,
+   "effort_rated": 1.8024768569057223,
+   "velocity": 63.238269488229335,
    "armature": 0.0010720108411874632,
-   "kp": 1.9462796680963383,
-   "kd": 0.07785118672385354,
+   "kp": 7.785118672385353,
+   "kd": 0.15570237344770707,
    "motors": {
     "RH_elbow_joint": "RMD-X8-Pro-V2-1:9"
-   }
+   },
+   "effort_peak_stand": 4.932392507820543
   },
   "right_wrist_roll": {
    "effort_peak": 25.000000500202894,

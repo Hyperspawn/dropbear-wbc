@@ -10,7 +10,14 @@ sim2sim) gets a robot several times stronger and lighter-geared than the hardwar
 This module recomputes the same J at ``standing_semantic_pos`` (CPU, calibration JSON only; no raw sweep, no USD) and
 maps the datasheet motor model instead: effort_peak/effort_rated = sum|J| x peak/rated (an upper bound: coupled motors
 cannot all saturate in one direction), velocity = the semantic speed at which the first coupled motor reaches its
-no-load speed, armature = sum J^2 x rotor x N^2, kp/kd = sum J^2 x HW_GAINS (motion-mode field, output-referred).
+no-load speed, armature = sum J^2 x rotor x N^2, kp/kd = sum J^2 x HW_GAINS (motion-mode field, output-referred;
+a profile's ``gain_overrides`` replace HW_GAINS for the motors they name).
+
+Single-motor linkage joints (``lut1d``: knee crank, elbow four-bar) have a ratio that changes over the range, so the
+stand value is not a limit the joint always has. :func:`lut1d_ratio_range` reads the table's min/max |dm/ds| over the
+joint range; with ``lut1d`` passed, effort uses the smallest ratio and velocity the largest (what the joint can always
+do), and the stand value stays in ``effort_peak_stand``. Coupled joints (hips, ankles) keep the stand J: sum|J| over
+their range is not a usable limit.
 Motor space stays the source of truth (``hw_motor_specs``); these are semantic-space surrogates.
 """
 from __future__ import annotations
@@ -57,16 +64,39 @@ def legacy_surrogates(jac: np.ndarray, semantic_index: dict[str, int]) -> dict[s
     return out
 
 
+def lut1d_ratio_range(semantic_index: dict[str, int], ranges: dict[str, tuple[float, float]],
+                      calibration: str | Path = DEFAULT_CALIBRATION) -> dict[str, tuple[int, float, float]]:
+    """{joint: (motor index, min |dm/ds|, max |dm/ds|)} for the ``lut1d`` joints, over the table segments that overlap
+    the joint's ``ranges`` (the serial joint range). The table is piecewise linear, so this is exact."""
+    from .semantic import _Lut1d
+
+    smap = SemanticMap(json.loads(Path(calibration).read_text()))
+    lut = {i: o for i, o in smap._single if isinstance(o, _Lut1d)}
+    out = {}
+    for jn, i in semantic_index.items():
+        if i not in lut:
+            continue
+        o = lut[i]
+        lo, hi = sorted(ranges[jn])
+        a, b = np.minimum(o.sv[:-1], o.sv[1:]), np.maximum(o.sv[:-1], o.sv[1:])
+        seg = (b > lo) & (a < hi)
+        slope = np.abs(np.diff(o.mg) / np.diff(o.sv))[seg]
+        out[jn] = (o.m, float(slope.min()), float(slope.max()))
+    return out
+
+
 def hw_surrogates(jac: np.ndarray, semantic_index: dict[str, int], map_name: str = "user_2026_09_25",
-                  tol: float = 1e-3) -> dict[str, dict]:
+                  tol: float = 1e-3, gain_overrides: dict[str, tuple[float, float]] | None = None,
+                  lut1d: dict[str, tuple[int, float, float]] | None = None) -> dict[str, dict]:
     mm = hw.JOINT_MOTOR_MAPS[map_name]
     models = [hw.MOTOR_MODELS[mm[m]] for m in MOTOR_NAMES]
     pk = np.array([x.peak_torque for x in models])
     rt = np.array([x.rated_torque for x in models])
     nl = np.array([x.no_load_speed for x in models])
     ar = np.array([x.armature for x in models])
-    kp = np.array([hw.HW_GAINS[hw.JOINT_ROLES[m]][0] for m in MOTOR_NAMES])
-    kd = np.array([hw.HW_GAINS[hw.JOINT_ROLES[m]][1] for m in MOTOR_NAMES])
+    go = gain_overrides or {}
+    kp = np.array([go.get(m, hw.HW_GAINS[hw.JOINT_ROLES[m]])[0] for m in MOTOR_NAMES])
+    kd = np.array([go.get(m, hw.HW_GAINS[hw.JOINT_ROLES[m]])[1] for m in MOTOR_NAMES])
     out = {}
     for jn, i in semantic_index.items():
         c = jac[:, i]
@@ -75,7 +105,23 @@ def hw_surrogates(jac: np.ndarray, semantic_index: dict[str, int], map_name: str
                    "velocity": float(np.min(nl[nz] / np.abs(c[nz]))), "armature": float(np.sum(c**2 * ar)),
                    "kp": float(np.sum(c**2 * kp)), "kd": float(np.sum(c**2 * kd)),
                    "motors": {MOTOR_NAMES[k]: mm[MOTOR_NAMES[k]] for k in np.nonzero(nz)[0]}}
+        if lut1d and jn in lut1d:
+            m, smin, smax = lut1d[jn]
+            out[jn]["effort_peak_stand"] = out[jn]["effort_peak"]
+            out[jn].update(effort_peak=float(smin * pk[m]), effort_rated=float(smin * rt[m]),
+                           velocity=float(nl[m] / smax))
     return out
+
+
+def profile_surrogates(profile: str, jac: np.ndarray | None = None,
+                       meta_path: str | Path = SERIAL_META) -> dict[str, dict]:
+    """What tools/export_serial_hw.py writes for ``profile``: its map, its ``gain_overrides`` and the lut1d worst case."""
+    jac = standing_jacobian() if jac is None else jac
+    si = semantic_index(meta_path)
+    ranges = {jn: v["range"] for jn, v in json.loads(Path(meta_path).read_text())["joints"].items()}
+    return hw_surrogates(jac, si, hw.HW_PROFILE_MAPS[profile],
+                         gain_overrides=hw.HW_PROFILE_OPTIONS.get(profile, {}).get("gain_overrides"),
+                         lut1d=lut1d_ratio_range(si, ranges))
 
 
 def semantic_index(meta_path: str | Path = SERIAL_META) -> dict[str, int]:
@@ -107,7 +153,7 @@ def hw_mjcf_text(xml_text: str, sur: dict[str, dict], map_name: str) -> str:
     out = out.replace('<mujoco model="dropbear_serial">', f'<mujoco model="dropbear_serial_{map_name}">', 1)
     note = (f"<!-- HW SURROGATE VARIANT ({map_name}): written by tools/export_serial_hw.py from dropbear_serial.xml. "
             f"Joint armature, actuatorfrcrange and the position servos are mapped from hw_motor_specs through "
-            f"J = dm/ds at the stand (effort = sum|J| x PEAK; kp/kd = sum J^2 x HW_GAINS). Kinematics and masses are "
+            f"J = dm/ds at the stand (effort = sum|J| x PEAK, knee/elbow at the lowest linkage ratio over the range; kp/kd = sum J^2 x the profile gains). Kinematics and masses are "
             f"unchanged. Do not edit by hand. -->\n")
     return out.replace("<compiler", note + "  <compiler", 1)
 
@@ -190,8 +236,8 @@ def urdf_text(model, sur: dict[str, dict], map_name: str, xml_sha256: str = "", 
              f"<!-- GENERATED by tools/export_serial_hw.py from data/robot/dropbear_serial.xml (sha256 {xml_sha256[:16]}). "
              f"DERIVED, NOT CANONICAL: dropbear-semantic-v1 serial joints, closed loops collapsed, masses lumped from the "
              f"USD (total {float(model.body_mass.sum()):.3f} kg). effort = sum|J| x PEAK of hw map '{map_name}' at the "
-             f"stand (upper bound), velocity = first coupled motor at no-load; armature/rated/kp/kd per joint in the "
-             f"comment. Motor-space limits (hw_motor_specs) are the source of truth. Do not edit by hand. -->",
+             f"stand (upper bound; knee/elbow: lowest linkage ratio over the range), velocity = first coupled motor at "
+             f"no-load; armature/rated/kp/kd per joint in the comment. Motor-space limits (hw_motor_specs) are the source of truth. Do not edit by hand. -->",
              f'<robot name="dropbear_serial_{map_name}">']
     for b in range(1, model.nbody):
         lines.append(f'  <link name="{name(B, b)}">')

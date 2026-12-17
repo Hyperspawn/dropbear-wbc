@@ -5,7 +5,7 @@
        Joint values are dropbear-semantic-v1 angles (docs/CONTRACTS.md section 2); see dropbear_serial.json
        and docs/SERIAL_MODEL_AND_GMR.md for what is exact and what is fitted. Do not edit by hand.
   -->
-  <!-- HW SURROGATE VARIANT (cad_usd): written by tools/export_serial_hw.py from dropbear_serial.xml. Joint armature, actuatorfrcrange and the position servos are mapped from hw_motor_specs through J = dm/ds at the stand (effort = sum|J| x PEAK; kp/kd = sum J^2 x HW_GAINS). Kinematics and masses are unchanged. Do not edit by hand. -->
+  <!-- HW SURROGATE VARIANT (cad_usd): written by tools/export_serial_hw.py from dropbear_serial.xml. Joint armature, actuatorfrcrange and the position servos are mapped from hw_motor_specs through J = dm/ds at the stand (effort = sum|J| x PEAK, knee/elbow at the lowest linkage ratio over the range; kp/kd = sum J^2 x the profile gains). Kinematics and masses are unchanged. Do not edit by hand. -->
   <compiler angle="radian" inertiafromgeom="false" autolimits="true" meshdir="meshes"/>
   <option timestep="0.005" integrator="implicitfast"/>
   <default>
@@ -61,7 +61,7 @@
             <site name="usd_LL_RMD_X10_S2_MIR4__3_Stator_1" pos="0.00065675 0.02092872 0" quat="0.7652583177 0.6435566342 0.0145207276 -0.0019272306"/>
             <body name="left_knee_link" pos="0.08274892 0.00090455 -0.57988091" quat="0.996250507971 -0.08594608307 0 0.009909398183">
               <inertial pos="-0.08756693 0.0402031 -0.05707866" mass="3.497937" fullinertia="0.083033605 0.084118731 0.007456186 0.000003451 -0.005914893 0.003904969"/>
-              <joint name="left_knee" axis="0 1 0" range="-0.084924409 0.823478274" armature="0.21658" actuatorfrcrange="-55.82 55.82"/>
+              <joint name="left_knee" axis="0 1 0" range="-0.084924409 0.823478274" armature="0.21658" actuatorfrcrange="-46.34 46.34"/>
               <geom name="left_knee_vis" class="visual" type="capsule" size="0.040" fromto="-0.07812327 0.02087846 0.00298738 -0.07549838 0.07795782 -0.32728994"/>
               <geom name="mesh_left_knee_link" class="visual" type="mesh" mesh="mesh_left_knee_link" group="1" rgba="0.55 0.57 0.62 1"/>
               <site name="usd_LL_double_bracket_10deg_MIR_MIR_MIR_1" pos="-0.03534663 0.02204177 0.1187572" quat="0.7059541348 0.7059542059 0.040356911 -0.0403576315"/>
@@ -96,7 +96,7 @@
             <site name="usd_RL_RMD_X10_S2_MIR4__3_Stator_1" pos="-0.00053521 -0.02119021 0" quat="0.6435574901 0.7652608871 0.0016889947 -0.0143763311"/>
             <body name="right_knee_link" pos="0.08180791 -0.00163093 -0.57725429" quat="0.996249792354 0.085949502474 0 -0.009951595772">
               <inertial pos="-0.0875803 -0.04020399 -0.05975266" mass="3.497937" fullinertia="0.083019384 0.084114273 0.007465708 -0.000689239 -0.005962921 -0.009354553"/>
-              <joint name="right_knee" axis="0 1 0" range="-0.085897619 0.838013749" armature="0.21117" actuatorfrcrange="-55.11 55.11"/>
+              <joint name="right_knee" axis="0 1 0" range="-0.085897619 0.838013749" armature="0.21117" actuatorfrcrange="-45.31 45.31"/>
               <geom name="right_knee_vis" class="visual" type="capsule" size="0.040" fromto="-0.07832179 -0.0204327 0.00289775 -0.07562961 -0.07795807 -0.32996094"/>
               <geom name="mesh_right_knee_link" class="visual" type="mesh" mesh="mesh_right_knee_link" group="1" rgba="0.55 0.57 0.62 1"/>
               <site name="usd_RL_double_bracket_10deg_MIR_MIR_MIR_1" pos="-0.03525597 -0.02204208 0.11606618" quat="0.7059441149 0.7059441148 0.0405325008 -0.0405330692"/>
@@ -133,7 +133,7 @@
             <site name="usd_LH_RMD_X8_Pro_MIR8_MIR1__3__1" pos="-0.00000109 0 -0.10699987" quat="0.7071067216 0.7071068408 -0.0000000214 0.0000000596"/>
             <body name="left_elbow_link" pos="0.02324603 -0.00899997 -0.29754745" quat="1 0.000000033472 0 0.000000107486">
               <inertial pos="0.0709169 0.00987912 -0.02090957" mass="0.915660" fullinertia="0.001535587 0.004601152 0.00492998 0.001055547 -0.000120596 0.000038791"/>
-              <joint name="left_elbow" axis="0 1 0" range="-0.572478782 1.544453089" armature="0.00119" actuatorfrcrange="-5.19 5.19"/>
+              <joint name="left_elbow" axis="0 1 0" range="-0.572478782 1.544453089" armature="0.00119" actuatorfrcrange="-4.73 4.73"/>
               <geom name="left_elbow_vis" class="visual" type="capsule" size="0.030" fromto="0 0 0 0.09932683 0.00899947 -0.02116337"/>
               <geom name="mesh_left_elbow_link" class="visual" type="mesh" mesh="mesh_left_elbow_link" group="1" rgba="0.55 0.57 0.62 1"/>
               <site name="usd_LH_6mm_bearing__4__1" pos="0.01385949 0.03649947 -0.04032186" quat="0.5000043121 0.5000044709 -0.4999956285 0.4999955884"/>
@@ -164,7 +164,7 @@
             <site name="usd_RH_RMD_X8_Pro_MIR8_MIR1__3__1" pos="-0.00000118 0.00000025 -0.10699999" quat="0.7071068408 0.7071067216 0.0000000679 -0.0000001788"/>
             <body name="right_elbow_link" pos="0.02339266 0.0090002 -0.29860348" quat="1 -0.000000186274 0 0.000000058304">
               <inertial pos="0.06937028 -0.00987964 -0.0206965" mass="0.915660" fullinertia="0.001535918 0.004596874 0.004925373 0.000947974 -0.000120747 0.000037273"/>
-              <joint name="right_elbow" axis="0 1 0" range="-0.634044318 1.542601821" armature="0.00107" actuatorfrcrange="-4.93 4.93"/>
+              <joint name="right_elbow" axis="0 1 0" range="-0.634044318 1.542601821" armature="0.00107" actuatorfrcrange="-4.51 4.51"/>
               <geom name="right_elbow_vis" class="visual" type="capsule" size="0.030" fromto="0 0 0 0.09774158 -0.00899998 -0.02095949"/>
               <geom name="mesh_right_elbow_link" class="visual" type="mesh" mesh="mesh_right_elbow_link" group="1" rgba="0.55 0.57 0.62 1"/>
               <site name="usd_RH_6mm_bearing__4__1" pos="0.01227491 -0.03649999 -0.04012093" quat="0.4999956868 0.4999959355 -0.5000042282 0.5000041494"/>
@@ -194,24 +194,24 @@
     <general name="left_hip_pitch" joint="left_hip_pitch" ctrlrange="-1.026430828 0.584710742" forcerange="-107.21 107.21" gainprm="198.674" biastype="affine" biasprm="0 -198.674 -5.0051"/>
     <general name="left_hip_roll" joint="left_hip_roll" ctrlrange="-0.497732548 0.793191191" forcerange="-105.47 105.47" gainprm="149.755" biastype="affine" biasprm="0 -149.755 -4.9913"/>
     <general name="left_hip_yaw" joint="left_hip_yaw" ctrlrange="-0.665783781 0.660981186" forcerange="-68.31 68.31" gainprm="151.755" biastype="affine" biasprm="0 -151.755 -5.0074"/>
-    <general name="left_knee" joint="left_knee" ctrlrange="-0.084924409 0.823478274" forcerange="-55.82 55.82" gainprm="155.768" biastype="affine" biasprm="0 -155.768 -1.5577"/>
+    <general name="left_knee" joint="left_knee" ctrlrange="-0.084924409 0.823478274" forcerange="-46.34 46.34" gainprm="155.768" biastype="affine" biasprm="0 -155.768 -1.5577"/>
     <general name="left_ankle_pitch" joint="left_ankle_pitch" ctrlrange="-0.707061449 0.767635872" forcerange="-55.82 55.82" gainprm="204.744" biastype="affine" biasprm="0 -204.744 -10.2372"/>
     <general name="left_ankle_roll" joint="left_ankle_roll" ctrlrange="-0.783363706 0.570920306" forcerange="-73.52 73.52" gainprm="355.875" biastype="affine" biasprm="0 -355.875 -17.7938"/>
     <general name="right_hip_pitch" joint="right_hip_pitch" ctrlrange="-1.024753911 0.584734182" forcerange="-107.38 107.38" gainprm="198.740" biastype="affine" biasprm="0 -198.740 -5.0068"/>
     <general name="right_hip_roll" joint="right_hip_roll" ctrlrange="-0.790069303 0.494695399" forcerange="-105.66 105.66" gainprm="150.054" biastype="affine" biasprm="0 -150.054 -5.0012"/>
     <general name="right_hip_yaw" joint="right_hip_yaw" ctrlrange="-0.664176495 0.664058959" forcerange="-67.48 67.48" gainprm="151.387" biastype="affine" biasprm="0 -151.387 -4.9956"/>
-    <general name="right_knee" joint="right_knee" ctrlrange="-0.085897619 0.838013749" forcerange="-55.11 55.11" gainprm="151.879" biastype="affine" biasprm="0 -151.879 -1.5188"/>
+    <general name="right_knee" joint="right_knee" ctrlrange="-0.085897619 0.838013749" forcerange="-45.31 45.31" gainprm="151.879" biastype="affine" biasprm="0 -151.879 -1.5188"/>
     <general name="right_ankle_pitch" joint="right_ankle_pitch" ctrlrange="-0.771028324 0.744878518" forcerange="-55.87 55.87" gainprm="205.816" biastype="affine" biasprm="0 -205.816 -10.2908"/>
     <general name="right_ankle_roll" joint="right_ankle_roll" ctrlrange="-0.528420333 0.838770967" forcerange="-73.64 73.64" gainprm="356.876" biastype="affine" biasprm="0 -356.876 -17.8438"/>
     <general name="left_shoulder_pitch" joint="left_shoulder_pitch" ctrlrange="-3.142279168 3.142544329" forcerange="-40.00 40.00" gainprm="80.000" biastype="affine" biasprm="0 -80.000 -3.0000"/>
     <general name="left_shoulder_roll" joint="left_shoulder_roll" ctrlrange="-0.174579373 3.141632264" forcerange="-25.00 25.00" gainprm="50.000" biastype="affine" biasprm="0 -50.000 -2.0000"/>
     <general name="left_shoulder_yaw" joint="left_shoulder_yaw" ctrlrange="-3.142285232 3.142545149" forcerange="-25.00 25.00" gainprm="50.000" biastype="affine" biasprm="0 -50.000 -2.0000"/>
-    <general name="left_elbow" joint="left_elbow" ctrlrange="-0.572478782 1.544453089" forcerange="-5.19 5.19" gainprm="2.155" biastype="affine" biasprm="0 -2.155 -0.0862"/>
+    <general name="left_elbow" joint="left_elbow" ctrlrange="-0.572478782 1.544453089" forcerange="-4.73 4.73" gainprm="2.155" biastype="affine" biasprm="0 -2.155 -0.0862"/>
     <general name="left_wrist_roll" joint="left_wrist_roll" ctrlrange="-3.141592654 3.141592654" forcerange="-25.00 25.00" gainprm="50.000" biastype="affine" biasprm="0 -50.000 -2.0000"/>
     <general name="right_shoulder_pitch" joint="right_shoulder_pitch" ctrlrange="-3.14257849 3.142314566" forcerange="-40.00 40.00" gainprm="80.000" biastype="affine" biasprm="0 -80.000 -3.0000"/>
     <general name="right_shoulder_roll" joint="right_shoulder_roll" ctrlrange="-3.141644782 0.17458373" forcerange="-25.00 25.00" gainprm="50.000" biastype="affine" biasprm="0 -50.000 -2.0000"/>
     <general name="right_shoulder_yaw" joint="right_shoulder_yaw" ctrlrange="-3.142154812 3.142366632" forcerange="-25.00 25.00" gainprm="50.000" biastype="affine" biasprm="0 -50.000 -2.0000"/>
-    <general name="right_elbow" joint="right_elbow" ctrlrange="-0.634044318 1.542601821" forcerange="-4.93 4.93" gainprm="1.946" biastype="affine" biasprm="0 -1.946 -0.0779"/>
+    <general name="right_elbow" joint="right_elbow" ctrlrange="-0.634044318 1.542601821" forcerange="-4.51 4.51" gainprm="1.946" biastype="affine" biasprm="0 -1.946 -0.0779"/>
     <general name="right_wrist_roll" joint="right_wrist_roll" ctrlrange="-3.141592654 3.141592654" forcerange="-25.00 25.00" gainprm="50.000" biastype="affine" biasprm="0 -50.000 -2.0000"/>
   </actuator>
 </mujoco>
