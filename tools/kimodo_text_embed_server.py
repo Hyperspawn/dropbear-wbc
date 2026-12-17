@@ -226,7 +226,9 @@ def main() -> int:
     enc = LLM2VecEncoder(base_model_name_or_path=BASE, peft_model_name_or_path=PEFT, dtype="bfloat16", llm_dim=4096,
                          device="cpu")
     if args.int8:
-        _to_int8(enc, torch)
+        lm = enc.model  # same steps as build_w8, in memory: merge the LoRA, then int8 weights
+        lm.model = lm.model.merge_and_unload()
+        to_weight_int8(lm.model, torch)
     print(f"[embed] encoder loaded on CPU in {time.perf_counter() - t0:.1f} s ({'int8' if args.int8 else 'bf16'}); "
           f"bridge {args.bridge}", flush=True)
     return serve(enc, req, resp, args.bridge, np)
