@@ -123,3 +123,19 @@ def test_current_build_surrogates_are_up_to_date(jac_si, profile, map_name):
     fresh = sh.hw_surrogates(jac, si, map_name)
     for j, rec in fresh.items():
         assert abs(meta["joints"][j]["effort_peak"] - rec["effort_peak"]) < 1e-6, j
+
+
+def test_serial_mass_offsets_match_plant():
+    """The serial export carries the same motor-swap mass as the plant (hw_motor_specs.motor_mass_offsets)."""
+    import re
+
+    from dropbear_wbc.kinematics import serial_hw_actuators as sh
+    from dropbear_wbc.robots.hw_motor_specs import motor_mass_offsets
+
+    xml = sh.SERIAL_XML.read_text()
+    total = lambda t: sum(float(m) for m in re.findall(r'<inertial [^>]*?mass="([^"]+)"', t))  # noqa: E731
+    for prof in ("hw_final", "hw_cem6", "hw_v1"):
+        offs = sh.serial_mass_offsets(prof)
+        want = sum(motor_mass_offsets(prof).values())
+        assert abs(sum(offs.values()) - want) < 1e-3
+        assert abs(total(sh.apply_mass_offsets_xml(xml, offs)) - (total(xml) + want)) < 1e-3
