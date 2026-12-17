@@ -26,8 +26,9 @@ def test_legacy_reproduces_shipped_json(jac_si):
             assert leg[jn][k] == pytest.approx(s[k], rel=1e-6), (jn, k)
 
 
-# v4_arms_2026_10_20 (sim study) and final_2026_11_29 (the final build) have X8-120 shoulders (120 N*m peak) and, in the
-# final build, an X6-60 arm twist and an X10-200 elbow: deliberately stronger arms than the legacy 40 N*m surrogate
+# v4_arms_2026_10_20 (sim study) and final_2026_11_29 (the final build) have X8-120 at shoulder pitch and roll (120 N*m
+# peak); the final build moves shoulder pitch to X10-200 and has X8-120 at the elbow: deliberately stronger arms than the
+# legacy 40 N*m surrogate
 STRONG_ARM_MAPS = ("v4_arms_2026_10_20", "final_2026_11_29")
 
 
@@ -113,16 +114,49 @@ def test_hw_mjcf_and_urdf_roundtrip(tmp_path, jac_si):
             np.testing.assert_allclose(rs.T @ (ds.xipos[b] - ds.xpos[ps]), ru.T @ (du.xipos[bu] - du.xpos[pu]), atol=1e-7)
 
 
-@pytest.mark.parametrize("profile,map_name", [("hw_cem6", "cem6_2026_10_16"), ("hw_v4", "v4_2026_10_16")])
+@pytest.mark.parametrize("profile,map_name", [("hw_cem6", "cem6_2026_10_16"), ("hw_v4", "v4_2026_10_16"),
+                                              ("hw_final", "final_2026_11_29"), ("hw_v1", "user_2026_09_25"),
+                                              ("hw_v1_cad", "cad_usd")])
 def test_current_build_surrogates_are_up_to_date(jac_si, profile, map_name):
-    """The committed hw_cem6 / hw_v4 surrogate JSON matches what the exporter computes from hw_motor_specs today."""
+    """The committed surrogate JSON matches what the exporter computes from hw_motor_specs today."""
     jac, si = jac_si
     path = sh.SERIAL_XML.parent / f"dropbear_serial_{profile}.json"
     meta = json.loads(path.read_text(encoding="utf-8"))
-    assert meta["map"] == map_name
-    fresh = sh.hw_surrogates(jac, si, map_name)
+    assert meta["map"] == map_name and meta["profile"] == profile
+    fresh = sh.profile_surrogates(profile, jac)
     for j, rec in fresh.items():
-        assert abs(meta["joints"][j]["effort_peak"] - rec["effort_peak"]) < 1e-6, j
+        for k in ("effort_peak", "effort_rated", "velocity", "armature", "kp", "kd"):
+            assert meta["joints"][j][k] == pytest.approx(rec[k], rel=1e-6, abs=1e-9), (j, k)
+
+
+def test_linkage_joints_use_the_weakest_ratio(jac_si):
+    """Knee and elbow go through a linkage whose ratio changes over the range: the exported effort is the smallest
+    torque over the range, never more than the stand value, and the coupled joints keep the stand J."""
+    jac, si = jac_si
+    stand = sh.hw_surrogates(jac, si, "final_2026_11_29")
+    sur = sh.profile_surrogates("hw_final", jac)
+    lut = {jn for jn, s in sur.items() if "effort_peak_stand" in s}
+    assert lut == {f"{s}_{j}" for s in ("left", "right") for j in ("knee", "elbow")}
+    for jn in lut:
+        assert sur[jn]["effort_peak_stand"] == pytest.approx(stand[jn]["effort_peak"])
+        assert sur[jn]["effort_peak"] < sur[jn]["effort_peak_stand"]
+        assert sur[jn]["velocity"] <= stand[jn]["velocity"] + 1e-9
+    assert sur["left_knee"]["effort_peak"] == pytest.approx(78.8, abs=0.1)
+    assert sur["left_elbow"]["effort_peak"] == pytest.approx(22.7, abs=0.1)
+    for jn in set(si) - lut:
+        assert sur[jn]["effort_peak"] == pytest.approx(stand[jn]["effort_peak"]), jn
+
+
+def test_profile_gain_overrides_reach_the_export(jac_si):
+    """hw_final runs the elbows at (200, 4) instead of the arm role's (50, 2); the serial servos follow."""
+    jac, si = jac_si
+    base = sh.hw_surrogates(jac, si, "final_2026_11_29")
+    sur = sh.profile_surrogates("hw_final", jac)
+    assert hw.HW_PROFILE_OPTIONS["hw_final"]["gain_overrides"]["LH_elbow_joint"] == (200.0, 4.0)
+    for s in ("left", "right"):
+        assert sur[f"{s}_elbow"]["kp"] == pytest.approx(4.0 * base[f"{s}_elbow"]["kp"])
+        assert sur[f"{s}_elbow"]["kd"] == pytest.approx(2.0 * base[f"{s}_elbow"]["kd"])
+        assert sur[f"{s}_knee"]["kp"] == pytest.approx(base[f"{s}_knee"]["kp"])
 
 
 def test_serial_mass_offsets_match_plant():

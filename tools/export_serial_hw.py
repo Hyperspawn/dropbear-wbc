@@ -34,7 +34,7 @@ def main(argv=None) -> int:
     prof = PROFILE_FOR_MAP[a.map]
     si = sh.semantic_index()
     jac = sh.standing_jacobian()
-    sur = sh.hw_surrogates(jac, si, a.map)
+    sur = sh.profile_surrogates(prof, jac)
     xml = sh.SERIAL_XML.read_text()
     sha = hashlib.sha256(sh.SERIAL_XML.read_bytes()).hexdigest()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -49,7 +49,9 @@ def main(argv=None) -> int:
     (a.out / f"dropbear_serial_{prof}.xml").write_text(hw_xml)
     meta = {"schema": "dropbear-serial-hw-surrogate-v1", "source_xml_sha256": sha, "map": a.map, "profile": prof,
             "method": "J = dm/ds at standing_semantic_pos; effort = sum|J| x peak|rated; velocity = min no_load/|J|; "
-                      "armature = sum J^2 rotor N^2; kp/kd = sum J^2 HW_GAINS",
+                      "knee/elbow (lut1d): effort at the lowest and velocity at the highest |dm/ds| over the range, "
+                      "stand value in effort_peak_stand; armature = sum J^2 rotor N^2; kp/kd = sum J^2 x HW_GAINS "
+                      "with the profile's gain_overrides",
             "mass_offsets_kg": offs, "joints": sur, "legacy": sh.legacy_surrogates(jac, si)}
     (a.out / f"dropbear_serial_{prof}.json").write_text(json.dumps(meta, indent=1))
     if not a.no_urdf:
