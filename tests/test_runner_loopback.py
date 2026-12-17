@@ -23,7 +23,7 @@ from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, Chann
 from dropbear_wbc.sdk.types import LowCmd, LowState, MotorMode
 
 ROOT = Path(__file__).resolve().parents[1]
-EP = Endpoints(cmd_port=47555, state_port=47556)
+EP = Endpoints(cmd_port=27555, state_port=27556)
 
 
 class FakeRobot(threading.Thread):
@@ -103,7 +103,7 @@ def test_runner_policy_mode_over_zmq(tmp_path):
 
 def test_runner_fails_when_motor_mode_never_enable(tmp_path):
     """Item 156: summary must not report executed when LowState.mode stays 0 (HAL refuse / never armed)."""
-    ep = Endpoints(cmd_port=47575, state_port=47576)
+    ep = Endpoints(cmd_port=27575, state_port=27576)
     robot = FakeRobot(ep, echo_mode=False)  # mode stays 0
     robot.start()
     try:
@@ -124,7 +124,7 @@ def test_runner_fails_when_motor_mode_never_enable(tmp_path):
 
 
 def test_runner_hold_mode_passes_with_enable_echo(tmp_path):
-    ep = Endpoints(cmd_port=47565, state_port=47566)
+    ep = Endpoints(cmd_port=27565, state_port=27566)
     robot = FakeRobot(ep, echo_mode=True)
     robot.start()
     try:
