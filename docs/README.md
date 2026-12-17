@@ -19,6 +19,7 @@
 | [DECISIONS](DECISIONS.md) | dated architecture decisions and why |
 | [ROADMAP](ROADMAP.md) | the plan for a general-purpose Dropbear: the stack, the tracker's objective, the training recipe, next steps |
 | [ACTUATORS](ACTUATORS.md) | the motors on the robot, the two hip/knee builds being tested, motor data, how the sim models a motor, open questions |
+| [BENCH_LEG](BENCH_LEG.md) | gate 5: the one-leg bench tests, the log format, and `tools/bench_leg_fit.py`, which checks each motor number against the twin |
 
 ## Topics
 
