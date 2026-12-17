@@ -17,7 +17,7 @@ One log = one motor, one test, a CSV with a header row:
 Each test checks one thing the twin assumes (``dropbear_wbc.robots.hw_motor_specs``):
 
     friction  B1  Coulomb + viscous friction vs the model, inside the friction DR the policies trained on
-    delay     B2  command-to-motion delay, inside the latency DR (LATENCY_STEPS x 5 ms)
+    delay     B2  command-to-torque delay, inside the latency DR (LATENCY_STEPS x 5 ms)
     inertia   B2  reflected rotor inertia from a kp-only step that rings: datasheet or "alt" reading
     track     B3  position tracking against the sim replay of the same command
     load      B4  torque estimate against a known load
@@ -116,10 +116,40 @@ def _uniform(t: np.ndarray, *ys: np.ndarray, dt: float | None = None):
     return dt, tu, [np.interp(tu, t, y) for y in ys]
 
 
-def fit_delay(t: np.ndarray, q_cmd: np.ndarray, q: np.ndarray, max_lag_s: float = 0.1) -> float:
-    """Delay [s] from command to motion: the lag that best lines up the two velocity signals (cross-correlation of
-    the differenced, mean-removed signals, refined by a parabola). Use a chirp or a train of small steps."""
-    dt, _, (c, m) = _uniform(t, q_cmd, q)
+def fit_delay(t: np.ndarray, q_cmd: np.ndarray, resp: np.ndarray, max_lag_s: float = 0.1) -> float:
+    """Delay [s] from command to response (torque, or position).
+
+    A step train (the B2a profile): for each step, the time until the response has moved 20% of its largest change
+    in the next ``max_lag_s``, interpolated between samples; the median over the steps. Torque jumps one transport
+    delay after the step, so this is the latency; position adds the PD's rise.
+    Anything smoother (a chirp): the lag that best lines up the differenced signals (cross-correlation)."""
+    d = np.diff(q_cmd)
+    ad = np.abs(d)
+    jumps = np.nonzero(ad > max(10 * float(np.median(ad)), 1e-4))[0]
+    if len(jumps):  # one step can take two samples after resampling: keep the first of each run
+        jumps = jumps[np.insert(np.diff(jumps) > 1, 0, True)]
+    if len(jumps) >= 3:
+        out = []
+        for j in jumps:
+            t_s = t[j] + (t[j + 1] - t[j]) * 0.5  # the step lands between the two samples
+            w = (t > t[j]) & (t <= t_s + max_lag_s)
+            if w.sum() < 3:
+                continue
+            ch = (resp[w] - resp[j]) * np.sign(d[j])
+            peak = float(ch.max())
+            if peak <= 0:
+                continue
+            k = int(np.argmax(ch >= 0.2 * peak))
+            tw, cw = t[w], ch
+            if k > 0:
+                frac = (0.2 * peak - cw[k - 1]) / (cw[k] - cw[k - 1])
+                t_on = tw[k - 1] + frac * (tw[k] - tw[k - 1])
+            else:
+                t_on = tw[0]
+            out.append(max(0.0, t_on - t_s))
+        if out:
+            return float(np.median(out))
+    dt, _, (c, m) = _uniform(t, q_cmd, resp)
     dc, dm = np.diff(c), np.diff(m)
     dc, dm = dc - dc.mean(), dm - dm.mean()
     n = len(dc)
@@ -150,9 +180,13 @@ def fit_ringing_step(t: np.ndarray, q: np.ndarray, kp: float, t_step: float | No
         raise ValueError("inertia fit needs a step that rings at least 1.5 periods (lower kd, or kd = 0)")
     # linear-interpolated crossing times
     tz = t[zc] - e[zc] * (t[zc + 1] - t[zc]) / (e[zc + 1] - e[zc])
-    period = 2.0 * float(np.mean(np.diff(tz)))
     peaks = [float(np.max(np.abs(e[a:b + 1]))) for a, b in zip(zc[:-1], zc[1:])]
-    peaks = [p for p in peaks if p > 0]
+    # keep the half-cycles that still swing more than 20% of the first one: friction stops the tail unevenly
+    n_ok = next((i for i, p in enumerate(peaks) if p < 0.2 * peaks[0]), len(peaks))
+    if n_ok < 2:
+        raise ValueError("inertia fit needs at least two clear half-cycles (stiffer kp, or a lighter test arm)")
+    period = 2.0 * float(np.mean(np.diff(tz[: n_ok + 1])))
+    peaks = [p for p in peaks[:n_ok] if p > 0]
     if len(peaks) >= 2:
         delta = 2.0 * float(np.mean(np.log(np.array(peaks[:-1]) / np.array(peaks[1:]))))  # per full period
         zeta = delta / math.sqrt(4 * math.pi**2 + delta**2)
@@ -192,13 +226,16 @@ def check(test: str, log: dict, joint: str, map_name: str = DEFAULT_MAP, *, kp: 
     elif test == "delay":
         if "q_cmd" not in log:
             raise ValueError("delay needs q_cmd")
-        d = fit_delay(log["t"], log["q_cmd"], log["q"])
+        # torque answers a target change one transport delay later; position also adds the PD's own lag
+        use_tau = float(np.std(np.diff(log["tau"]))) > 1e-6
+        d = fit_delay(log["t"], log["q_cmd"], log["tau"] if use_tau else log["q"])
         sim_max = LATENCY_STEPS[1] * ARMATURE_DR_PHYSICS_DT
-        c.measured = {"delay_s": d}
+        c.measured = {"delay_s": d, "from": "tau" if use_tau else "q"}
         c.model = {"latency_dr_s": [LATENCY_STEPS[0] * ARMATURE_DR_PHYSICS_DT, sim_max]}
-        c.passed = d <= sim_max + 1e-9
-        c.note = ("note: a closed-loop lag also includes the PD's own response; run it at the deploy gains" +
-                  ("" if c.passed else ". Longer than the latency DR: widen LATENCY_STEPS and retrain"))
+        c.passed = d <= sim_max + 0.5 * ARMATURE_DR_PHYSICS_DT  # half a step for the sampling
+        c.note = ("" if use_tau else "from position, which adds the PD's own lag; log tau for the latency alone")
+        if not c.passed:
+            c.note = (c.note + ". " if c.note else "") + "longer than the latency DR: widen LATENCY_STEPS and retrain"
     elif test == "inertia":
         if kp is None:
             raise ValueError("inertia needs --kp (output N*m/rad)")

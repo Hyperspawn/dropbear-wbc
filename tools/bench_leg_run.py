@@ -66,11 +66,11 @@ def make_profile(test: str, lo: float, hi: float, *, center: float | None = None
         amp = min(0.95, 0.9 * room)
         period = float(np.clip(2 * math.pi * amp / 0.6, 2.0, 10.0))
         return Profile(t, c + amp * np.sin(2 * math.pi * t / period), kp, kd)
-    if test == "delay":  # 0.5 -> 6.5 Hz chirp, small
+    if test == "delay":  # a train of small steps, up and down every 0.5 s
         T = seconds or 6.0
         t = np.arange(0, T, dt)
-        amp = min(0.1, 0.9 * room)
-        return Profile(t, c + amp * np.sin(2 * math.pi * (0.5 + 0.5 * t) * t), kp, kd)
+        amp = min(0.05, 0.9 * room)
+        return Profile(t, c + amp * np.where((t // 0.5) % 2 == 1, 1.0, -1.0), kp, kd)
     if test == "inertia":  # hold, then a 0.1 rad step with kd 0 so it rings
         T = seconds or 2.0
         t = np.arange(0, T, dt)

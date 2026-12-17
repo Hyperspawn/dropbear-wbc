@@ -39,8 +39,8 @@ Each test checks one assumption in the twin. Run each on every motor of the leg 
 | Test | What you do | What it checks in the twin | Tool test |
 |---|---|---|---|
 | B1 friction | Drive the joint at a slow sine (about ±0.6 rad/s), axis vertical or gravity removed from `tau` | Coulomb friction (the model uses the back-drive torque) and viscous friction | `friction` |
-| B2a delay | Send a chirp or a train of small steps at the deploy gains | Command latency, 0-10 ms in the sim (`LATENCY_STEPS`) | `delay` |
-| B2b inertia | On the test arm, kp only (kd 0), a 0.1 rad step that rings | Reflected rotor inertia: the datasheet reading or the "alt" reading (notes/13 T2) | `inertia` |
+| B2a delay | Send a train of small steps (±0.05 rad every 0.5 s) and log the torque | Command latency, 0-10 ms in the sim (`LATENCY_STEPS`); torque jumps one latency after the step, position adds the PD's rise | `delay` |
+| B2b inertia | On the test arm, a stiff kp only (kd 0, kp about 200), a 0.1 rad step that rings | Reflected rotor inertia: the datasheet reading or the "alt" reading (notes/13 T2) | `inertia` |
 | B3 tracking | Replay a slice of a library clip's joint targets on the leg; replay the same targets on the sim leg | Position tracking real against sim | `track` |
 | B4 load | Hold still against a known load (a mass on the test arm, or the load cell) | The driver's torque estimate | `load` |
 | B5 kd side | kp 0, kd at a known field value, turn the joint by hand at a few steady speeds | Whether the kd field acts on output speed or motor speed (`kd_side`, notes/13 T5) | `damping` |
@@ -85,6 +85,22 @@ python tools/bench_leg_fit.py inertia bench/arm_step.csv --joint LL_knee_actuato
 ```
 
 The exit code is 0 only when every check passed.
+
+## What the twin expects
+
+`tools/bench_leg_twin.py --table` runs the same profiles through the motor twin (one motor on a 0.01 kg·m² test arm,
+no gravity, 10 ms command delay) and fits the logs with the same tool. Every check passes and returns the twin's own
+numbers to within a few percent, which is the self-check of the fit tool (`tests/test_bench_leg_twin.py`). These are
+the numbers to put the real bench beside:
+
+| Motor | Model | Coulomb N·m | Delay ms | Armature kg·m² | Reading | kd side |
+|---|---|---:|---:|---:|---|---|
+| `PG_left_leg_pitch`, `PG_left_leg_roll`, `LL_hip_joint` | X8-120 | 1.45 (model 1.5) | 9.4 (10) | 0.062 (0.058) | datasheet | output |
+| `LL_knee_actuator_joint` | X10-200 | 0.97 (1.0) | 9.4 (10) | 0.069 (0.068) | datasheet | output |
+| `LL_Revolute67`, `LL_Revolute81` | X6-60 | 1.54 (1.6) | 9.4 (10) | 0.027 (0.025) | datasheet | output |
+
+The fit reads friction about 3% low (the model smooths Coulomb friction near zero speed) and armature 2-7% high.
+Delay comes out within about 1.2 ms of what was set (1.0 for 0, 3.8 for 5, 9.4 for 10, 19.4 for 20 ms), so 20 ms fails the 10 ms bar.
 
 ## Pass bars
 
