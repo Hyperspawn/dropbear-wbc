@@ -356,6 +356,7 @@ Code: `source/dropbear_wbc/robots/hw_motor_specs.py` (numbers) and `robots/hw_ac
 | Profile | What it is |
 |---|---|
 | `hw_final` | **The final build** (section 1). Pass `--hand_mass_kg` to add a hand and payload at each wrist. |
+| `hw_final_armdr` | `hw_final` with the knee and shoulder pitch (X10-200) armature randomised per reset over 0.0677–0.227 kg·m² (V4.1 rotor to X10 V3 rotor, ×400). The V4.1 rotor inertia is not measured, so this covers the likely range. Stays explicit PD; stable at both ends. |
 | `hw_v4` | Build B legs with the stock arms and ankles. The policies trained so far use it. |
 | `hw_v4_arms` | `hw_v4` plus X8-120 at shoulder pitch and roll (session 9 study, +1.9 kg). |
 | `hw_cem6`, `hw_cem6_p330` | Build A, with the vendor and the power-consistent CEM-60 curves. |

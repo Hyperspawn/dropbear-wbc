@@ -143,6 +143,7 @@ class DropbearVelocityFlatEnvCfg(VelocityEnvCfg):
             set_motor_groups(self.scene.robot.actuators, make_hw_profile_groups(name))
             self.actuator_profile = name
             self._set_motor_mass_offsets(name)
+            self._set_armature_dr(name)
             return
         if name not in ACTUATOR_PROFILES:
             known = sorted(ACTUATOR_PROFILES) + sorted(HW_ACTUATOR_PROFILES)
@@ -159,6 +160,29 @@ class DropbearVelocityFlatEnvCfg(VelocityEnvCfg):
                 setattr(act, key, float(value))
         self.actuator_profile = name
         self._set_motor_mass_offsets(name)
+        self._set_armature_dr(name)
+
+    def _set_armature_dr(self, profile: str) -> None:
+        """Reset term ``armature_dr``: per-reset log-uniform joint armature on the profile's DR joints (``*_armdr``
+        profiles, ``hw_motor_specs.profile_armature_dr_ranges``). Off in play (``_armature_dr_enabled = False``), where
+        the joints keep the profile's nominal armature."""
+        from isaaclab.managers import EventTermCfg as EventTerm
+        from isaaclab.managers import SceneEntityCfg
+
+        from dropbear_wbc.robots.hw_motor_specs import profile_armature_dr_ranges
+        from dropbear_wbc.tasks.tracking.mdp.events import randomize_joint_armature
+
+        ranges = profile_armature_dr_ranges(profile) if getattr(self, "_armature_dr_enabled", True) else {}
+        if not ranges:
+            if getattr(self.events, "armature_dr", None) is not None:
+                self.events.armature_dr = None
+            return
+        self.events.armature_dr = EventTerm(
+            func=randomize_joint_armature,
+            mode="reset",
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=list(ranges), preserve_order=True),
+                    "armature_ranges": ranges},
+        )
 
     def _set_motor_mass_offsets(self, profile: str) -> None:
         """Startup term ``motor_mass``: the plant mass change of the profile's motors vs the CAD (twin v3 profiles
@@ -494,6 +518,9 @@ class DropbearVelocityFlatPlayEnvCfg(DropbearVelocityFlatEnvCfg):
         self.events.add_base_mass = None
         self.events.scale_limb_mass = None
         self.events.push_robot = None
+        self._armature_dr_enabled = False
+        if getattr(self.events, "armature_dr", None) is not None:
+            self.events.armature_dr = None
         p = self.events.reset_robot.params
         p["frame_mode"] = "first"
         p["pose_range"] = {}

@@ -118,3 +118,57 @@ def test_armdr_profiles_registered():
     assert HW_PROFILE_OPTIONS["hw_v1ie_armdr"]["gain_overrides"]["LH_elbow_joint"] == (200.0, 4.0)
     assert "armature_dr" not in HW_PROFILE_OPTIONS.get("hw_v1", {})
     assert "armature_dr" not in HW_PROFILE_OPTIONS.get("hw_v1ie", {})
+
+
+def test_hw_final_armdr_randomises_x10_200_knee_and_shoulder_pitch():
+    """hw_final_armdr: knee + shoulder pitch (X10-200) over 0.0677..0.227, the rest of hw_final unchanged."""
+    from dropbear_wbc.robots.hw_motor_specs import (
+        ARMATURE_DR_MODEL_RANGES,
+        MASS_OFFSET_PROFILES,
+        motor_mass_offsets,
+        profile_armature_dr_ranges,
+    )
+
+    assert HW_PROFILE_MAPS["hw_final_armdr"] == HW_PROFILE_MAPS["hw_final"]
+    opts = HW_PROFILE_OPTIONS["hw_final_armdr"]
+    assert opts["gain_overrides"] == HW_PROFILE_OPTIONS["hw_final"]["gain_overrides"]
+    assert opts["target_interp_steps"] == HW_PROFILE_OPTIONS["hw_final"]["target_interp_steps"]
+    assert "armature_dr" not in HW_PROFILE_OPTIONS["hw_final"]
+    assert "hw_final_armdr" in MASS_OFFSET_PROFILES
+    assert motor_mass_offsets("hw_final_armdr") == motor_mass_offsets("hw_final")
+
+    ranges = profile_armature_dr_ranges("hw_final_armdr")
+    assert set(ranges) == {"LL_knee_actuator_joint", "RL_knee_actuator_joint", "LH_yaw", "RH_yaw"}
+    params = joint_hw_params(HW_PROFILE_MAPS["hw_final"])
+    for j, (lo, hi) in ranges.items():
+        assert params[j]["model"] == "RMD-X10-P20-200-V4.1"
+        assert (lo, hi) == ARMATURE_DR_MODEL_RANGES["RMD-X10-P20-200-V4.1"]
+        assert lo == pytest.approx(params[j]["armature"])  # starts at the twin's own value
+        assert lo == pytest.approx(0.0676, abs=1e-3)
+        assert hi == pytest.approx(0.227, abs=1e-3)
+    assert profile_armature_dr_ranges("hw_final") == {}
+
+
+def test_hw_final_armdr_stays_explicit_and_stable():
+    """Empty implicit set: every joint stays on DatasheetMotor, and explicit PD at 5 ms is stable at both ends."""
+    opts = HW_PROFILE_OPTIONS["hw_final_armdr"]
+    plan = armature_dr_group_plan(HW_PROFILE_MAPS["hw_final_armdr"], gain_overrides=opts["gain_overrides"],
+                                  critical=opts["armature_dr_joints"], implicit=opts["armature_dr_implicit"])
+    assert plan["implicit"] == {}
+    n_explicit = sum(len(js) for js in plan["explicit"].values())
+    assert n_explicit == len(joint_hw_params(HW_PROFILE_MAPS["hw_final"]))
+    params = joint_hw_params(HW_PROFILE_MAPS["hw_final"])
+    for j, (lo, hi) in plan["ranges"].items():
+        for arm in (lo, hi):
+            J = link_inertia_at_rest(j) + arm
+            assert explicit_pd_spectral_radius(params[j]["kp"], params[j]["kd_sim"], J, ARMATURE_DR_PHYSICS_DT) < 1.0
+
+
+def test_model_range_override_does_not_touch_older_maps():
+    """The X10-200 override changes nothing for maps without that motor (published armdr profiles)."""
+    for prof in ("hw_v1_armdr", "hw_v1i_armdr", "hw_v1ie_armdr"):
+        ranges = armature_dr_ranges(HW_PROFILE_MAPS[prof])
+        params = joint_hw_params(HW_PROFILE_MAPS[prof])
+        for j, (lo, hi) in ranges.items():
+            assert lo == pytest.approx(params[j]["armature_alt"])
+            assert hi == pytest.approx(params[j]["armature"])
