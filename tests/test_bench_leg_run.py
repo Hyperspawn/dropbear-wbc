@@ -70,7 +70,7 @@ def test_run_against_a_fake_motor_writes_a_fittable_log(tmp_path):
     from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints
     from dropbear_wbc.sdk.types import LowCmd, LowState, MotorStateBlock
 
-    ep = Endpoints(cmd_port=47655, state_port=47656)
+    ep = Endpoints(cmd_port=27655, state_port=27656)
     joint = "LL_knee_actuator_joint"
     i = MOTOR_NAMES.index(joint)
     stop = threading.Event()
