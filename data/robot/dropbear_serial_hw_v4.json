@@ -4,6 +4,11 @@
  "map": "v4_2026_10_16",
  "profile": "hw_v4",
  "method": "J = dm/ds at standing_semantic_pos; effort = sum|J| x peak|rated; velocity = min no_load/|J|; armature = sum J^2 rotor N^2; kp/kd = sum J^2 HW_GAINS",
+ "mass_offsets_kg": {
+  "pelvis": -0.6,
+  "left_hip_yaw_link": -0.36,
+  "right_hip_yaw_link": -0.36
+ },
  "joints": {
   "left_hip_pitch": {
    "effort_peak": 127.26167490895287,
