@@ -65,6 +65,7 @@ Dense, chronological records written during development. They cite `logs/` files
 | DatasheetMotor | the motor-twin actuator model (torque-speed envelope, friction, latency, target ramp) |
 | hw_v1 / hw_v1i / hw_v1ie | motor profiles: the real motor map; + 20 ms target ramp; + stiffer elbow gains. `hw_v1_cad` and `hw_v1_knee_x10s2` swap in X10-S2 motors |
 | HW gate | pass / fail of `tools/telemetry_issue_scan.py` on a rollout's telemetry |
+| task horizon | clip length at which a library tracker gets through half of a clip, from a library play summary (`tools/task_horizon.py`, the pi1 / METR method) |
 | kstop, feet slide, target clamp | training terms: stay off the knee hard stops; no sliding feet; motor targets clipped to the joint limits |
 | CEM-60, X10-S2, X10 1:7, X8 Pro | the motors: EPS-CEM-60 knee (provisional specs), MyActuator RMD X10-S2 (hip pitch), X10 1:7 (hip roll, shoulder), X8 Pro 1:9 (the rest) |
 | Motion Mode | MyActuator's impedance command (kp ≤ 500, kd ≤ 5, feed-forward ±24 N·m) |
