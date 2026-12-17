@@ -159,9 +159,11 @@ async function events() {
     const ph = e.physics || {};
     const fresh = performance.now() / 1000 - last.wall < 1.5;
     el("pdot").className = "dot " + (fresh ? "on" : ph.armed ? "wait" : "");
-    el("pstate").textContent = fresh ? "physics running" : ph.finished ? "physics finished" : ph.armed ? "physics armed" : "waiting for physics";
+    const falls = (ph.restarts || {}).fall || 0;
+    el("pstate").textContent = (fresh ? "physics running" : ph.finished ? "physics finished" : ph.armed ? "physics armed" : "waiting for physics")
+      + (falls ? ` · ${falls} fall${falls > 1 ? "s" : ""}` : "");
     el("events").innerHTML = (e.prompts || []).slice().reverse().map((p) => {
-      const st = p.refused ? "refused" : p.splice_s !== null ? `playing · ${p.splice_s}s` : p.clip_s !== null ? `clip ready · ${p.clip_s}s` : `generating · ${p.age_s}s`;
+      const st = p.refused ? "refused" : p.splice_s !== null ? `playing · ${p.splice_s}s` + (p.splice_len_s ? ` · ${p.splice_len_s}s long` : "") : p.clip_s !== null ? `clip ready · ${p.clip_s}s` : `generating · ${p.age_s}s`;
       const tip = (p.text + (p.gate ? " — " + p.gate : "")).replace(/"/g, "&quot;");
       return `<div class="ev" title="${tip}"><span class="t">${p.text.replace(/</g, "&lt;")}</span><span class="s ${p.splice_s !== null ? "done" : ""}" style="${p.refused ? "color:var(--warn)" : ""}">${st}</span></div>`;
     }).join("");

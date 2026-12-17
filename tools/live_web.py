@@ -3,7 +3,8 @@
 Serves ``tools/live_web/index.html`` (three.js), the decimated robot ``site/assets/dropbear.glb``
 (``tools/export_dropbear_glb.py``), the newest physics state (``/state``: every link pose of env 0 as published by
 ``scripts/play.py --state_out``) and a prompt endpoint (``POST /prompt`` writes ``logs/live/prompts/<name>.txt``, the
-Kimodo service's input). ``/events`` reports each prompt's progress: sent -> clip ready (inbox) -> spliced (physics log).
+Kimodo service's input). ``/events`` reports each prompt's progress: sent -> clip ready (inbox) -> spliced (physics log, with the
+spliced length in s) and the physics process's reference restarts by reason (``fall``, ``time-out``).
 
 Stdlib + numpy only, ~50 MB; it replaces a second Isaac process (~13 GB committed) or the Newton window (~5 GB) as the
 viewer, which is what lets text encoder + Kimodo + real-time physics + viewer fit on the 31.6 GB laptop.
@@ -25,6 +26,9 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 LIVE = REPO / "logs" / "live"
+# physics.log lines written by source/dropbear_wbc/isaac/live_reference.py
+SPLICE_RE = re.compile(r"\[live\] t=\s*([\d.]+)s splice (\S+) \(([\d.]+) s")
+RESTART_RE = re.compile(r"\[live\] (\S+): reference restarted")
 
 
 class StateFile:
@@ -80,7 +84,7 @@ class Prompts:
             part.write_text(text.strip(), encoding="utf-8")
             os.replace(part, LIVE / "prompts" / f"{name}.txt")
             it = {"name": name, "text": text.strip(), "sent": time.time(), "clip": None, "clip_s": None,
-                  "spliced": None, "splice_s": None, "gate": None, "refused": False}
+                  "spliced": None, "splice_s": None, "splice_len_s": None, "gate": None, "refused": False}
             self.items.append(it)
             return it
 
@@ -98,9 +102,9 @@ class Prompts:
         splices = {}
         try:
             for line in (LIVE / "physics.log").read_text(encoding="utf-8", errors="replace").splitlines():
-                m = re.search(r"\[live\] t=\s*([\d.]+)s splice (\S+)", line)
-                if m:
-                    splices[Path(m.group(2)).name] = float(m.group(1))
+                m = SPLICE_RE.search(line)
+                if m:  # the physics process logs the clip's stem (no .npz)
+                    splices[m.group(2)] = (float(m.group(1)), float(m.group(3)))
         except OSError:
             pass
         with self.lock:
@@ -117,9 +121,10 @@ class Prompts:
                     if hits:
                         it["clip"], it["clip_s"] = hits[-1].name, round(time.time() - it["sent"], 1)
                 if it["clip"] and it["spliced"] is None:
-                    for k, t in splices.items():
-                        if it["clip"] in k:
-                            it["spliced"], it["splice_s"] = t, round(time.time() - it["sent"], 1)
+                    hit = splices.get(Path(it["clip"]).stem)
+                    if hit:
+                        it["spliced"], it["splice_len_s"] = hit
+                        it["splice_s"] = round(time.time() - it["sent"], 1)
             return [{k: v for k, v in it.items() if k != "sent"} | {"age_s": round(time.time() - it["sent"], 1)}
                     for it in self.items[-8:]]
 
@@ -178,8 +183,11 @@ def _physics_status() -> dict:
         txt = (LIVE / "physics.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return {"running": False}
+    restarts: dict[str, int] = {}
+    for m in RESTART_RE.finditer(txt):  # "fall" or "time-out": the env reset the robot and the reference
+        restarts[m.group(1)] = restarts.get(m.group(1), 0) + 1
     return {"running": "[live] armed" in txt and '"timing"' not in txt, "armed": "[live] armed" in txt,
-            "finished": '"timing"' in txt}
+            "finished": '"timing"' in txt, "restarts": restarts}
 
 
 def main() -> int:
