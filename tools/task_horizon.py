@@ -9,7 +9,11 @@ Input is the ``per_clip`` block that ``scripts/play.py`` writes for library task
 
 * task length  = ``frames`` x policy step (the reference is sampled at the policy rate, 50 Hz)
 * progress     = ``first_fall_episode_step`` / ``frames`` (1.0 when the clip has no fall), capped at 1
-* success      = 0 falls
+* success      = the clip got through once: no fall, or the first fall after ``frames`` (a later loop)
+
+``play.py`` keeps counting ``episode_step`` across reference loops (a fall's loop is ``(episode_step - 1) // frames``),
+so a run long enough to loop short clips several times does not count those later loops against them. Run the
+library play in the default reset-at-wrap mode (no ``--continuous_loop``) with ``--steps`` at least the longest clip.
 
 Two fits, both logistic in log2(length), solved by IRLS with numpy only:
 
@@ -55,7 +59,8 @@ def clip_rows(summary: dict, dt: float | None = None) -> tuple[list[dict], float
             progress = min(1.0, max(0.0, float(first) / frames))
         else:
             progress = 1.0 if not falls else 0.0
-        rows.append({"clip": name, "seconds": frames * dt, "progress": progress, "success": float(falls == 0)})
+        rows.append({"clip": name, "seconds": frames * dt, "progress": progress, "success": float(not falls or first is None or int(first) > frames),
+                     "falls": falls})
     if not rows:
         raise ValueError("no clip with frames > 0")
     return rows, dt

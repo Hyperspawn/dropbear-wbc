@@ -61,6 +61,15 @@ def test_fit_recovers_known_horizon():
     assert rep["progress"]["horizon_s"] >= e["horizon_s"]
 
 
+def test_fall_in_a_later_loop_still_counts_as_through():
+    s = {"per_clip": {"short": {"frames": 100, "falls": 2, "first_fall_episode_step": 250},
+                      "edge": {"frames": 100, "falls": 1, "first_fall_episode_step": 100}}}
+    rows, _ = th.clip_rows(s)
+    by = {r["clip"]: r for r in rows}
+    assert by["short"]["success"] == 1.0 and by["short"]["progress"] == 1.0
+    assert by["edge"]["success"] == 0.0  # last frame of the first pass is still the first pass
+
+
 def test_all_success_has_no_horizon():
     clips = {f"c{i}": {"frames": 100 * (i + 1), "falls": 0} for i in range(5)}
     e = th.report(_summary(clips), n_boot=10)["success"]
