@@ -27,7 +27,7 @@ def _synthetic(h=8.0, slope=-2.0, n=200, seed=1):
 
 
 def test_rows_progress_and_success():
-    rows, dt = th.clip_rows(_summary({
+    rows, dt, _ = th.clip_rows(_summary({
         "a": {"frames": 500, "falls": 0, "first_fall_episode_step": None},
         "b": {"frames": 500, "falls": 3, "first_fall_episode_step": 125},
         "c": {"frames": 0, "falls": 0},
@@ -64,7 +64,7 @@ def test_fit_recovers_known_horizon():
 def test_fall_in_a_later_loop_still_counts_as_through():
     s = {"per_clip": {"short": {"frames": 100, "falls": 2, "first_fall_episode_step": 250},
                       "edge": {"frames": 100, "falls": 1, "first_fall_episode_step": 100}}}
-    rows, _ = th.clip_rows(s)
+    rows, _, _ = th.clip_rows(s)
     by = {r["clip"]: r for r in rows}
     assert by["short"]["success"] == 1.0 and by["short"]["progress"] == 1.0
     assert by["edge"]["success"] == 0.0  # last frame of the first pass is still the first pass
@@ -96,3 +96,22 @@ def test_cli_writes_json(tmp_path, capsys):
     rep = json.loads(out.read_text(encoding="utf-8"))
     assert len(rep["clips"]) == 60 and "progress" in rep
     assert "progress horizon" in capsys.readouterr().out
+
+
+def test_clips_longer_than_the_run_are_skipped_unless_they_fell():
+    s = _summary({
+        "short": {"frames": 200, "falls": 0},
+        "long_ok": {"frames": 900, "falls": 0},  # never reached its end in a 500-step run: no outcome
+        "long_fell": {"frames": 900, "falls": 1, "first_fall_episode_step": 300},  # a fall inside the run counts
+    })
+    s["timing"]["sim_s"] = 10.0  # 500 policy steps at 20 ms
+    rows, _, skipped = th.clip_rows(s)
+    assert [r["clip"] for r in rows] == ["long_fell", "short"] and skipped == ["long_ok"]
+    assert th.report(s, n_boot=10)["skipped"] == ["long_ok"]
+
+
+def test_run_too_short_for_every_clip_raises():
+    s = _summary({"a": {"frames": 900, "falls": 0}})
+    s["timing"]["sim_s"] = 2.0
+    with pytest.raises(ValueError, match="raise --steps"):
+        th.clip_rows(s)

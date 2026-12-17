@@ -14,6 +14,8 @@ Input is the ``per_clip`` block that ``scripts/play.py`` writes for library task
 ``play.py`` keeps counting ``episode_step`` across reference loops (a fall's loop is ``(episode_step - 1) // frames``),
 so a run long enough to loop short clips several times does not count those later loops against them. Run the
 library play in the default reset-at-wrap mode (no ``--continuous_loop``) with ``--steps`` at least the longest clip.
+A clip longer than the run (``timing.sim_s`` / policy step) that did not fall was never played to the end, so it is
+left out and listed under ``skipped`` instead of counted as a success. A clip that fell inside the run still counts.
 
 Two fits, both logistic in log2(length), solved by IRLS with numpy only:
 
@@ -40,20 +42,25 @@ import numpy as np
 DEFAULT_DT = 0.02  # s, 50 Hz policy step
 
 
-def clip_rows(summary: dict, dt: float | None = None) -> tuple[list[dict], float]:
-    """(per-clip rows, policy step) from a play summary's ``per_clip`` block."""
+def clip_rows(summary: dict, dt: float | None = None) -> tuple[list[dict], float, list[str]]:
+    """(per-clip rows, policy step, clips skipped as never played to the end) from a play summary's ``per_clip``."""
     per = summary.get("per_clip")
     if not per:
         raise ValueError("summary has no per_clip block (library play only)")
     if dt is None:
         budget = (summary.get("timing") or {}).get("ms_per_policy_step", {}).get("budget")
         dt = float(budget) / 1e3 if budget else DEFAULT_DT
-    rows = []
+    sim_s = (summary.get("timing") or {}).get("sim_s")
+    run_steps = int(round(float(sim_s) / dt)) if sim_s else None
+    rows, skipped = [], []
     for name, c in sorted(per.items()):
         frames = int(c.get("frames") or 0)
         if frames <= 0:
             continue
         falls = int(c.get("falls") or 0)
+        if not falls and run_steps is not None and run_steps < frames:
+            skipped.append(name)  # the run stopped before this clip's end: no outcome either way
+            continue
         first = c.get("first_fall_episode_step")
         if falls and first is not None:
             progress = min(1.0, max(0.0, float(first) / frames))
@@ -62,8 +69,9 @@ def clip_rows(summary: dict, dt: float | None = None) -> tuple[list[dict], float
         rows.append({"clip": name, "seconds": frames * dt, "progress": progress, "success": float(not falls or first is None or int(first) > frames),
                      "falls": falls})
     if not rows:
-        raise ValueError("no clip with frames > 0")
-    return rows, dt
+        raise ValueError("no clip with frames > 0 that the run played to the end"
+                         + (f" ({len(skipped)} longer than the run's {run_steps} steps; raise --steps)" if skipped else ""))
+    return rows, dt, skipped
 
 
 def fit_logistic(x: np.ndarray, y: np.ndarray, iters: int = 100, ridge: float = 1e-6) -> tuple[float, float]:
@@ -127,8 +135,8 @@ def estimate(rows: list[dict], key: str, n_boot: int = 1000, seed: int = 0) -> d
 
 
 def report(summary: dict, dt: float | None = None, n_boot: int = 1000) -> dict:
-    rows, dt = clip_rows(summary, dt)
-    return {"policy_step_s": dt, "clip_seconds": [min(r["seconds"] for r in rows), max(r["seconds"] for r in rows)],
+    rows, dt, skipped = clip_rows(summary, dt)
+    return {"policy_step_s": dt, "skipped": skipped, "clip_seconds": [min(r["seconds"] for r in rows), max(r["seconds"] for r in rows)],
             "progress": estimate(rows, "progress", n_boot), "success": estimate(rows, "success", n_boot),
             "checkpoint": summary.get("checkpoint"), "actuator_profile": summary.get("actuator_profile"),
             "library": (summary.get("library") or {}).get("name"),
@@ -157,6 +165,9 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     rep = report(json.loads(args.summary.read_text(encoding="utf-8")), args.dt, args.boot)
     print(f"{len(rep['clips'])} clips, {rep['clip_seconds'][0]:.1f}-{rep['clip_seconds'][1]:.1f} s")
+    if rep["skipped"]:
+        print(f"skipped {len(rep['skipped'])} clips longer than the run with no fall (raise --steps): "
+              + ", ".join(rep["skipped"][:5]) + (" ..." if len(rep["skipped"]) > 5 else ""))
     print(f"progress horizon (pi1 style): {_fmt(rep['progress'])}  mean progress {rep['progress']['mean']:.2f}")
     print(f"success horizon (METR style): {_fmt(rep['success'])}  success rate {rep['success']['mean']:.2f}")
     if args.json:
