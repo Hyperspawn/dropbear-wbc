@@ -21,20 +21,20 @@ platform), so none of them runs on Dropbear unchanged.
 
 | Piece | Where | State |
 |---|---|---|
-| Serial surrogate, hw_final motors | `data/robot/dropbear_serial_hw_final.xml` | Compiles in MuJoCo 3.3-3.14. Feet off the plant by 8-11 mm p50, up to 47 mm at large angles ([SERIAL_MODEL_AND_GMR](SERIAL_MODEL_AND_GMR.md)) |
+| Serial surrogate, hw_final motors | `data/robot/dropbear_serial_hw_final.xml` | The base serial MJCF compiles in MuJoCo 3.3-3.14; the hw_final variant is not separately checked. Feet off the plant by 8-11 mm p50, up to 47 mm at large angles ([SERIAL_MODEL_AND_GMR](SERIAL_MODEL_AND_GMR.md)) |
 | motion_lib variant | `data/robot/dropbear_serial_motionlib.xml` | Loads in SONIC's `Humanoid_Batch`, FK matches MuJoCo to 1.2e-6 m |
-| Closed-loop plant in MuJoCo | `source/dropbear_wbc/newton_sim/plant.py`, Newton 1.6 | 43 equality constraints. An Isaac-trained wave policy completes its clip on CPU MuJoCo only at 0.5 ms physics step with stiff closures (`eq_solref` 0.001). The GPU (MuJoCo Warp) path with those settings is **unverified** ([SDK](SDK.md) 8.6) |
-| Library | 138 clips, `accepted_v7gen` | Isaac tracker: 94/138 clips with 0 falls |
-| Throughput baseline | [BREV](BREV.md) | Isaac, library task: 15.0k env-steps/s on the RTX 4080 laptop at 4096 envs; about 25.7k on one RTX 6000 Ada (single clip) |
-| Scoring | `tools/telemetry_issue_scan.py`, `tools/task_horizon.py` | Hardware gate and task horizon |
+| Closed-loop plant in MuJoCo | `source/dropbear_wbc/newton_sim/plant.py`, Newton 1.6 | 43 equality constraints. An Isaac-trained wave policy completes its one clip on CPU MuJoCo at the default 2 ms step with passive damping 0 and stiffer closures (`eq_solref` 0.004). One policy, one clip, not a library result. The stiff closures are a MuJoCo-C-only diagnostic so far; the GPU (MuJoCo Warp) path is **unverified** ([SDK](SDK.md) 8.6 addendum) |
+| Library | 138 clips, `accepted_v7gen` | Isaac trackers: 94/138 with 0 falls (`lib_v7gen`, published); 99/138 (`lib_v8_nokstop_kstop3`), which keeps both feet planted on jumps and kicks ([RESULTS](RESULTS.md)) |
+| Throughput baseline | [BREV](BREV.md) | Isaac, library task: 15.0k env-steps/s on the RTX 4080 laptop at 4096 envs; about 25.7k on one RTX 6000 Ada, but that is one clip at solver 16/4 ([OVERNIGHT_BREV](OVERNIGHT_BREV_2026-09-25.md)), not like-for-like with the laptop's 8/4 library figure |
+| Scoring | `tools/telemetry_issue_scan.py`, `tools/task_horizon.py` | Hardware gate; task horizon once #12 merges |
 
 ## Routes
 
 1. **Serial surrogate (fast, not deployable).** Train a SuperMimic-style tracker on `dropbear_serial_hw_final.xml`.
    Cheap to try, and it says whether the method learns this library at all. The surrogate collapses the loops, so
-   a policy from here never goes to hardware alone (CONTRACTS).
-2. **Closed-loop plant in MuJoCo Warp (deployable).** Same tracker on the Newton plant. Honest physics, but it needs
-   the 0.5 ms step and stiff closures, which is about 4x the physics cost of a 2 ms step.
+   a policy from here never goes to hardware alone ([SERIAL_MODEL_AND_GMR](SERIAL_MODEL_AND_GMR.md), the warning on training on the serial model).
+2. **Closed-loop plant in MuJoCo Warp (deployable).** Same tracker on the Newton plant. Honest physics. The 2 ms step is enough on
+   CPU MuJoCo with passive damping 0 and stiffer closures; the stiff closures still have to be ported to Warp.
 3. **Both.** Pretrain on route 1, fine-tune on route 2, score in Isaac. Likely the one that ships, if route 2 is
    fast enough.
 
@@ -44,10 +44,10 @@ Each step has one pass test. A failed test stops the plan or changes the route; 
 
 | # | Step | Pass test | If it fails |
 |---|---|---|---|
-| 1 | MuJoCo Warp plant at 0.5 ms with `eq_solref` 0.001, zero-action rollout, 512-4096 envs on the laptop | Closure residual under 0.5 mm, and at least 5k env-steps/s (a third of Isaac's 15k on the same GPU) | Route 2 is out on this GPU. Route 1 only, plus Isaac for the final fine-tune |
-| 2 | Replay the existing `lib_v7gen` ONNX policy in the step 1 setup on 16 clips that pass in Isaac | At least 12 of 16 complete with 0 falls (the CPU sim2sim result, repeated on GPU) | The GPU plant disagrees with the CPU one. Fix that before training anything on it |
+| 1 | MuJoCo Warp plant at 2 ms, passive damping 0, `eq_solref` 0.004 (port the closure stiffness to Warp first), zero-action rollout, 512-4096 envs on the laptop | Closure residual under 0.5 mm, and at least 5k env-steps/s (a third of Isaac's 15k on the same GPU) | Route 2 is out on this GPU. Route 1 only, plus Isaac for the final fine-tune |
+| 2 | Replay the existing `lib_v7gen` ONNX policy in the step 1 setup on 16 clips that pass in Isaac | At least 12 of 16 complete with 0 falls (a proposed bar; sim2sim so far covers one clip) | The GPU plant disagrees with the CPU one. Fix that before training anything on it |
 | 3 | Port the chosen tracker to the serial surrogate; train on the 138-clip library for at most 6 h on the laptop | 70 or more of 138 clips with 0 falls on the surrogate | The method does not fit this library; try the next tracker |
-| 4 | Fine-tune the step 3 policy on the closed-loop plant (route 3) | Beats or matches 94/138 in the Isaac evaluation, and passes the hardware gate on the 14-clip set | Keep the Isaac tracker; the single-GPU path is a data and prototyping tool only |
+| 4 | Fine-tune the step 3 policy on the closed-loop plant (route 3) | At least 99/138 in the Isaac evaluation, the fidelity bar on the 14-clip set (ROADMAP gate 3, 0.7; the Isaac tracker is at 8/14), and the hardware gate | Keep the Isaac tracker; the single-GPU path is a data and prototyping tool only |
 | 5 | Task horizon of the result (`tools/task_horizon.py`) against the Isaac tracker | Horizon at least as long, with overlapping or better interval | Report it anyway; the number is the point |
 
 ## Cost
