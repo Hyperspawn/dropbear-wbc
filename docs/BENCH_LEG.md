@@ -3,7 +3,8 @@
 Gate 5 in [ROADMAP](ROADMAP.md): one real leg on a bench, and its torque, friction, delay and position tracking match
 the sim. Every number the policies are trained on comes from datasheets and guesses until this passes. This page is
 the test plan. `tools/bench_leg_fit.py` reads the logs and checks each number against the motor twin
-(`source/dropbear_wbc/robots/hw_motor_specs.py`). Nothing here has run on hardware yet.
+(`source/dropbear_wbc/robots/hw_motor_specs.py`), and `tools/bench_leg_run.py` runs a test and writes the log.
+Nothing here has run on hardware yet.
 
 ## What to build
 
@@ -47,6 +48,22 @@ Each test checks one assumption in the twin. Run each on every motor of the leg 
 
 Temperature during B4 and B6 goes in the log too. The tool does not check it yet; the motor-heat recipe in training
 assumes the rated torque is the thermal limit.
+
+## Running a test
+
+`tools/bench_leg_run.py` drives one motor through the SDK (`rt/lowcmd`) with the profile for a test, disables every
+other motor, and records `rt/lowstate` into the log format below. Run it against the sim bridge first (the default
+host, 127.0.0.1), so the fit tool can be checked on logs from the twin itself before any real motor moves.
+
+```
+python tools/bench_leg_run.py delay --joint LL_knee_actuator_joint --plan-only     # print the profile, send nothing
+python tools/bench_leg_run.py delay --joint LL_knee_actuator_joint --out bench/sim/
+```
+
+It keeps every target 0.1 rad inside the motor's travel, refuses gains past the motion-mode limits, stops and
+disables the motor when the tracking error passes 0.3 rad or the state stream goes quiet for 0.1 s, and needs
+`--armed` for any host that is not this machine. B3 replays a clip slice from `--from-csv`; B6 has no profile, since
+it needs someone watching torque and temperature.
 
 ## Logs
 
