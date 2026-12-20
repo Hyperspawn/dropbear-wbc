@@ -809,7 +809,7 @@ needs these details to interoperate. They are additive; nothing above changes.
     `tools/newton_bridge.py` watchdog branch (`wd_disarm`, `disarm(source="watchdog")`); opt-outs for 451-style runs:
     `--arm-allow-nonce-reuse`, `--arm-keep-on-watchdog`. Firmware evidence (Hyperspawn/Dropbear f12629e,
     `Control System/Low Level Control/esp32_devkitc_v4_hybrid.ino`): the command timeout (`hyperspawnCommandTimeoutMs`
-    250 ms, :441) already disarms (`requestStop` -> `playMode = false`, :1656-1668, :1257-1262), but with
+    250 ms, :441) already disarms (`requestStop` -> `playMode = false`, :1658-1669, :1257-1262), but with
     `hyperspawnAutoArm = true` (:443) the next complete command re-arms with no nonce (`markHyperspawnCommand`,
     :1405-1408). That auto-arm is incompatible with (a)/(b): the `dropbear_hg-v1` HAL must run with
     `HyperspawnAutoArm:0` and arm only on `ID_ARM_REQ` (item 161). Tests: `tests/test_bridge_arm_nonce.py` (461 block).
@@ -901,6 +901,37 @@ needs these details to interoperate. They are additive; nothing above changes.
      after the run and splits them by FSM state.
   4. Change a limit only from the step 1 and 2 measurements, and write the measured numbers next to the new value.
      Do not loosen a limit to make a run pass.
+
+### 6.3 Approved ESP32 firmware & first-power firmware gate (item 473)
+
+Before any first-power bus enable or motor command, every ESP32 node must be verified against the approved Behemoth
+Low Level Control firmware list (`source/dropbear_wbc/sdk/firmware_guard.py`).
+
+- **Approved firmware (Hyperspawn/Dropbear `Control System/Low Level Control/` + local hardening patches only):**
+
+| `DROPBEAR_FIRMWARE_VERSION` | Sketch | Cmd / Telem | Control | Notes |
+|---|---|---|---|---|
+| `behemoth-observation-protocol-2026.09.54` | `firmware_full_libs_neck.ino` | `DB1` / `DB3` | Yes | Primary deployed neck/leg/center/head image (requires hardening patches: auto-arm off, boot disarmed, CAN arm nonce, WPA2+token portal, fault latch, CENTER IMU decoupled) |
+| `hybrid-observation-protocol-2026.09.18` | `esp32_devkitc_v4_hybrid.ino` | `LEGACY` / `DB3` | Yes | DevKitC v4 hybrid leg/center image (same hardening patches required) |
+| `legacy-v1-observation-protocol-2026.09.18` | `esp32_devkit_v1.ino` | `LEGACY` / `DB3` | Yes | Legacy DevKit v1 boards only (boot-disarmed, `wd` watchdog, WPA2+token portal) |
+| `observation-safe-db2-protocol-2026.09.18` | `esp32_devkit_v1_observation_safe.ino` | `LEGACY` / `DB2` | **No** | Read-only observation bring-up; refused unless `--allow-observation-only` |
+
+- **Explicitly forbidden -- never flash onto Dropbear hardware:**
+  - `Hyperspawn/dropbear_control` `firmware/esp32` (`f48c8f0`): unsafe scaffold. `src/main.cpp:146-163` runs
+    `SerialBridge` -> `MotorController::update()` -> `motorDriver->setPosition(targetPosition)`
+    (`src/motor_controller.cpp:76`) with no bounds clamp (`maxVelocityLimit` / `maxTorqueLimit` stored at `:13-14`
+    are unused), `lastHeartbeat` set in `initialize()` (`:55`) is never checked in `update()`, and
+    `SafetySupervisor` (`src/safety/safety_supervisor.h`) is not wired into `main.cpp` or `MotorController`.
+    It is harmless today only because `RMDXDriver::setPosition()` (`src/drivers/rmd_x_driver.cpp:76-81`) is a no-op
+    stub. It also introduces a 3rd incompatible binary wire protocol (`myactuator::hostlink_v1`,
+    `src/hostlink/hostlink_v1.h:11-20`: 72-B header, 4-B CRC32, up to 5000 Hz).
+  - Unpatched upstream Behemoth builds with `hyperspawnAutoArm=true`, `playMode=true` on boot, or open SoftAP /
+    unauthenticated HTTP portal.
+
+- **First-power gate command:** save each node's `/api/version` + `/api/state` JSON into a fleet file and run:
+  `python -m dropbear_wbc.sdk.firmware_guard fleet_preflight.json` (exits 0 only if every node matches an approved
+  control image, `playMode=false`, `hyperspawnAutoArm=false`, WPA2 SoftAP, and portal token auth enabled).
+  Tests: `tests/test_firmware_guard.py`.
 
 ## 7. Velocity locomotion task `dropbear-velocity-v1` (H1 flat port; added by the locomotion component, 2026-09-24)
 
