@@ -26,6 +26,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 G = 9.81
+CAD_TORSO_LEVER_ARM_M: tuple[float, float, float] = (0.062, 0.006, -0.011)
+"""CAD battery-pack MPU position relative to ``world`` CoM in body frame [m] (notes/41 sec 2, |r| = 6.3 cm)."""
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,10 @@ class SensorErrorCfg:
     12.8 ms max with 1 ms round jitter + 2 ms USB. The old (0, 1) = 0-20 ms assumed reply-per-policy-step."""
     joint_update_prob: float = 1.0
     """Per-tick probability a motor's state refreshes (0.034 = deployed 0x92 poll ~1.7 Hz/motor at 50 Hz)."""
+    lever_arm_m: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    """Nominal IMU lever arm r = p_imu - p_com in body frame [m]; adds alpha x r + w x (w x r) to accel."""
+    lever_arm_radius_m: float = 0.0
+    """Per-episode isotropic ball DR radius [m] added to ``lever_arm_m`` (0 = fixed; 0.08 = 0-8 cm DR, item 150)."""
 
 
 PROFILES: dict[str, SensorErrorCfg] = {
@@ -79,6 +85,9 @@ PROFILES["center_0010"] = replace(PROFILES["motion_mode"], gyro_full_scale=math.
                                   gyro_lsb=math.radians(1.0 / 32.8), accel_full_scale=8.0 * G, accel_lsb=G / 4096.0)
 """Center board with Dropbear-0010 (FS_SEL 2 +-1000 dps, AFS_SEL 2 +-8 g, DLPF 3)."""
 """Firmware .54 as deployed: 0x92 poll, ~1.7 Hz per motor."""
+PROFILES["center_0010_lever"] = replace(PROFILES["center_0010"], lever_arm_m=CAD_TORSO_LEVER_ARM_M,
+                                        lever_arm_radius_m=0.08)
+"""Center board with Dropbear-0010 plus CAD torso lever arm and 0-8 cm isotropic ball DR (item 150)."""
 
 
 def motion_mode_profile_for_map(map_name: str, base: str = "motion_mode") -> SensorErrorCfg:
@@ -96,6 +105,14 @@ def motion_mode_profile_for_map(map_name: str, base: str = "motion_mode") -> Sen
     if cfg.joint_q_lsb != SENSOR_JOINT_Q_LSB_V39:
         raise ValueError(f"profile {base!r} joint_q_lsb {cfg.joint_q_lsb} is not the motion-mode reply quantum")
     return replace(cfg, joint_q_lsb=tuple(motion_mode_q_lsbs(map_name, unknown=SENSOR_JOINT_Q_LSB_V39)))
+
+
+def lever_arm_accel(gyro_b: np.ndarray, ang_accel_b: np.ndarray, lever_arm_b: np.ndarray) -> np.ndarray:
+    """Rigid-body accelerometer lever-arm term ``alpha x r + w x (w x r)`` in body frame [m/s^2]."""
+    w = np.asarray(gyro_b, float)
+    alpha = np.asarray(ang_accel_b, float)
+    r = np.asarray(lever_arm_b, float)
+    return np.cross(alpha, r) + np.cross(w, np.cross(w, r))
 
 
 def _qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -159,6 +176,7 @@ class _Episode:
     yaw_rate: float
     imu_lag: float
     joint_lag: float
+    lever_arm_b: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
 
 @dataclass
@@ -179,24 +197,43 @@ class SensorErrorModel:
         u = lambda a, n=None: r.uniform(-a, a, n) if a > 0 else (np.zeros(n) if n else 0.0)  # noqa: E731
         roll, pitch = u(c.tilt_rad), u(c.tilt_rad)
         q_mis = _qmul(_qaxis([1, 0, 0], roll), _qaxis([0, 1, 0], pitch))
+        lever_r = np.asarray(c.lever_arm_m, float).reshape(3).copy()
+        if c.lever_arm_radius_m > 0:
+            v = r.standard_normal(3)
+            n = float(np.linalg.norm(v))
+            unit = v / n if n > 0 else np.array([1.0, 0.0, 0.0])
+            rad = c.lever_arm_radius_m * (float(r.random()) ** (1.0 / 3.0))
+            lever_r = lever_r + unit * rad
         self.ep = _Episode(q_mis=q_mis, gyro_b=u(c.gyro_bias, 3), accel_b=u(c.accel_bias, 3), psi0=0.0,
                            yaw_rate=u(c.yaw_drift_rate), imu_lag=float(r.uniform(*c.imu_age_ticks)),
-                           joint_lag=float(r.uniform(*c.joint_age_ticks)))
+                           joint_lag=float(r.uniform(*c.joint_age_ticks)), lever_arm_b=lever_r)
         self.t = 0.0
         self._imu_d.reset()
         self._jq_d.reset()
         self._held: np.ndarray | None = None
+        self._prev_gyro_b: np.ndarray | None = None
         return self.ep
 
-    def imu(self, quat_wxyz, gyro_b, accel_b):
+    def imu(self, quat_wxyz, gyro_b, accel_b, ang_accel_b=None):
         """Perfect body-frame IMU -> measured (quat_wxyz, gyro, accel). Call once per control tick."""
         c, ep, r = self.cfg, self.ep, self.rng
         if c.gyro_bias_walk > 0:
             ep.gyro_b = ep.gyro_b + c.gyro_bias_walk * math.sqrt(self.tick_dt) * r.standard_normal(3)
+        w_b = np.asarray(gyro_b, float)
+        a_b = np.asarray(accel_b, float)
+        if np.any(ep.lever_arm_b != 0.0):
+            if ang_accel_b is not None:
+                alpha_b = np.asarray(ang_accel_b, float)
+            elif self._prev_gyro_b is not None:
+                alpha_b = (w_b - self._prev_gyro_b) / self.tick_dt
+            else:
+                alpha_b = np.zeros(3)
+            a_b = a_b + lever_arm_accel(w_b, alpha_b, ep.lever_arm_b)
+        self._prev_gyro_b = w_b.copy()
         rm = _rot(ep.q_mis)
         q = _qmul(_qmul(_qaxis([0, 0, 1], ep.psi0 + ep.yaw_rate * self.t), np.asarray(quat_wxyz, float)), ep.q_mis)
-        g = rm.T @ np.asarray(gyro_b, float) + ep.gyro_b + c.gyro_noise * r.standard_normal(3)
-        a = rm.T @ np.asarray(accel_b, float) + ep.accel_b + c.accel_noise * r.standard_normal(3)
+        g = rm.T @ w_b + ep.gyro_b + c.gyro_noise * r.standard_normal(3)
+        a = rm.T @ a_b + ep.accel_b + c.accel_noise * r.standard_normal(3)
         g, a = quantize(g, c.gyro_lsb, c.gyro_full_scale), quantize(a, c.accel_lsb, c.accel_full_scale)
         out = self._imu_d.push(np.concatenate([q, g, a]), ep.imu_lag)
         q = out[:4] / np.linalg.norm(out[:4])

@@ -580,6 +580,290 @@ def _quat_to_rpy(q: np.ndarray) -> np.ndarray:
     return np.array([roll, pitch, yaw], dtype=_F32)
 
 
+def _qmul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    w1, x1, y1, z1 = (float(a[0]), float(a[1]), float(a[2]), float(a[3]))
+    w2, x2, y2, z2 = (float(b[0]), float(b[1]), float(b[2]), float(b[3]))
+    return np.array(
+        [
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        ],
+        dtype=_F64,
+    )
+
+
+def _quat_to_rot(q: np.ndarray) -> np.ndarray:
+    w, x, y, z = (float(q[0]), float(q[1]), float(q[2]), float(q[3]))
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)],
+            [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)],
+            [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=_F64,
+    )
+
+
+def lever_arm_accel(
+    gyro_b: np.ndarray | Sequence[float],
+    ang_accel_b: np.ndarray | Sequence[float],
+    lever_arm_b: np.ndarray | Sequence[float],
+) -> np.ndarray:
+    """Rigid-body accelerometer lever-arm term ``alpha x r + w x (w x r)`` in body frame [m/s^2]."""
+    w = np.asarray(gyro_b, dtype=_F64).reshape(3)
+    alpha = np.asarray(ang_accel_b, dtype=_F64).reshape(3)
+    r = np.asarray(lever_arm_b, dtype=_F64).reshape(3)
+    return np.cross(alpha, r) + np.cross(w, np.cross(w, r))
+
+
+def validate_lever_arm(
+    lever_arm_m: np.ndarray | Sequence[float],
+    *,
+    max_norm_m: float = 1.0,
+) -> np.ndarray:
+    """Validate a body-frame IMU lever-arm vector ``r = p_imu - p_com`` [m].
+
+    Rejects non-3-element shapes, non-finite values, or norms exceeding ``max_norm_m``.
+    """
+    if not math.isfinite(max_norm_m) or max_norm_m < 0.0:
+        raise ValueError(f"max_norm_m must be finite and >= 0, got {max_norm_m}")
+    vec = np.asarray(lever_arm_m, dtype=_F64)
+    if vec.shape != (3,):
+        raise ValueError(f"lever_arm_m must have shape (3,), got {vec.shape}")
+    if not np.all(np.isfinite(vec)):
+        raise ValueError("lever_arm_m contains non-finite values")
+    norm = float(np.linalg.norm(vec))
+    if norm > max_norm_m:
+        raise ValueError(f"||lever_arm_m|| = {norm:.4f} m exceeds max_norm_m = {max_norm_m:.4f} m")
+    return vec.copy()
+
+
+class LeverArmCompensator:
+    """Full rigid-body accelerometer lever-arm compensator ``a_com = a_b - (alpha x r + w x (w x r))``.
+
+    Differentiates body-frame angular velocity ``gyro_b`` with a 1st-order low-pass filter on
+    ``alpha_b`` (cutoff ``alpha_lpf_hz``). Resets angular-acceleration state cleanly on non-positive
+    or large time gaps (``dt_s <= 0`` or ``dt_s > max_dt_s``) so UART stalls never inject ``alpha`` spikes.
+    """
+
+    def __init__(
+        self,
+        lever_arm_m: np.ndarray | Sequence[float] = (0.0, 0.0, 0.0),
+        *,
+        alpha_lpf_hz: float = 15.0,
+        max_dt_s: float = 0.1,
+    ) -> None:
+        self.lever_arm_m = validate_lever_arm(lever_arm_m)
+        if not math.isfinite(alpha_lpf_hz) or alpha_lpf_hz < 0.0:
+            raise ValueError(f"alpha_lpf_hz must be finite and >= 0, got {alpha_lpf_hz}")
+        if not math.isfinite(max_dt_s) or max_dt_s <= 0.0:
+            raise ValueError(f"max_dt_s must be finite and > 0, got {max_dt_s}")
+        self.alpha_lpf_hz = float(alpha_lpf_hz)
+        self.max_dt_s = float(max_dt_s)
+        self._prev_gyro_b: np.ndarray | None = None
+        self._alpha_b: np.ndarray = np.zeros(3, dtype=_F64)
+
+    def reset(self) -> None:
+        """Clear previous gyro sample and filtered angular acceleration."""
+        self._prev_gyro_b = None
+        self._alpha_b = np.zeros(3, dtype=_F64)
+
+    def compensate(
+        self,
+        accel_b: np.ndarray | Sequence[float],
+        gyro_b: np.ndarray | Sequence[float],
+        dt_s: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return ``(accel_com_b, lever_term_b, alpha_b)`` in body frame [m/s^2, m/s^2, rad/s^2]."""
+        a = np.asarray(accel_b, dtype=_F64).reshape(3)
+        w = np.asarray(gyro_b, dtype=_F64).reshape(3)
+        dt = float(dt_s)
+        if not math.isfinite(dt) or dt <= 0.0 or dt > self.max_dt_s or self._prev_gyro_b is None:
+            self._alpha_b = np.zeros(3, dtype=_F64)
+        else:
+            alpha_raw = (w - self._prev_gyro_b) / dt
+            if self.alpha_lpf_hz > 0.0:
+                tau = 1.0 / (2.0 * math.pi * self.alpha_lpf_hz)
+                coeff = dt / (tau + dt)
+                self._alpha_b = self._alpha_b + coeff * (alpha_raw - self._alpha_b)
+            else:
+                self._alpha_b = alpha_raw
+        self._prev_gyro_b = w.copy()
+        lever = lever_arm_accel(w, self._alpha_b, self.lever_arm_m)
+        accel_com = a - lever
+        return accel_com, lever, self._alpha_b.copy()
+
+
+class MahonyImuFusion:
+    """6-axis Mahony complementary filter with SO(3) mount rotation and full lever-arm compensation.
+
+    Defaults match notes/38 (``kp=1.0``, ``ki=0.02``, ``accel_gate_g=0.30``). Raw sensor axes are
+    rotated into the body frame by ``mount_rotation`` (``R_bs``) BEFORE fusion when
+    ``already_body_frame=False``, and full lever-arm compensation (``alpha x r + w x (w x r)``) is
+    subtracted BEFORE evaluating the linear accel gate.
+    """
+
+    def __init__(
+        self,
+        *,
+        kp: float = 1.0,
+        ki: float = 0.02,
+        accel_gate_g: float = 0.30,
+        g: float = STANDARD_GRAVITY,
+        mount_rotation: np.ndarray | Sequence[Sequence[float]] | None = None,
+        lever_arm_m: np.ndarray | Sequence[float] = (0.0, 0.0, 0.0),
+        alpha_lpf_hz: float = 15.0,
+        max_dt_s: float = 0.1,
+        bias_limit_rad_s: float = math.radians(5.0),
+        anti_windup_rad: float = math.radians(10.0),
+    ) -> None:
+        if not math.isfinite(kp) or kp < 0.0:
+            raise ValueError(f"kp must be finite and >= 0, got {kp}")
+        if not math.isfinite(ki) or ki < 0.0:
+            raise ValueError(f"ki must be finite and >= 0, got {ki}")
+        if math.isnan(accel_gate_g) or accel_gate_g <= 0.0:
+            raise ValueError(f"accel_gate_g must be > 0 (or inf for ungated), got {accel_gate_g}")
+        if not math.isfinite(g) or g <= 0.0:
+            raise ValueError(f"g must be finite and > 0, got {g}")
+        if not math.isfinite(bias_limit_rad_s) or bias_limit_rad_s < 0.0:
+            raise ValueError(f"bias_limit_rad_s must be finite and >= 0, got {bias_limit_rad_s}")
+        if not math.isfinite(anti_windup_rad) or anti_windup_rad < 0.0:
+            raise ValueError(f"anti_windup_rad must be finite and >= 0, got {anti_windup_rad}")
+        self.kp = float(kp)
+        self.ki = float(ki)
+        self.accel_gate_g = float(accel_gate_g)
+        self.g = float(g)
+        self.mount_rotation = (
+            DEFAULT_MOUNT_ROTATION.copy()
+            if mount_rotation is None
+            else validate_mount_rotation(mount_rotation)
+        )
+        self.lever_arm_m = validate_lever_arm(lever_arm_m)
+        self.max_dt_s = float(max_dt_s)
+        self.bias_limit_rad_s = float(bias_limit_rad_s)
+        self.anti_windup_rad = float(anti_windup_rad)
+        self.compensator = LeverArmCompensator(
+            self.lever_arm_m,
+            alpha_lpf_hz=alpha_lpf_hz,
+            max_dt_s=self.max_dt_s,
+        )
+        self._q: np.ndarray = np.array([1.0, 0.0, 0.0, 0.0], dtype=_F64)
+        self._bias: np.ndarray = np.zeros(3, dtype=_F64)
+        self._gate_weight: float = 0.0
+        self._steps: int = 0
+        self._gate_pass_steps: int = 0
+
+    def reset(
+        self,
+        quat_wxyz: np.ndarray | Sequence[float] | None = None,
+        gyro_bias: np.ndarray | Sequence[float] | None = None,
+    ) -> None:
+        """Reset orientation, gyro bias estimate, gate statistics, and lever-arm compensator."""
+        if quat_wxyz is None:
+            self._q = np.array([1.0, 0.0, 0.0, 0.0], dtype=_F64)
+        else:
+            q = np.asarray(quat_wxyz, dtype=_F64).reshape(4)
+            n = float(np.linalg.norm(q))
+            if not np.all(np.isfinite(q)) or n <= 0.0:
+                raise ValueError("quat_wxyz must be finite with positive norm")
+            self._q = q / n
+        if gyro_bias is None:
+            self._bias = np.zeros(3, dtype=_F64)
+        else:
+            b = np.asarray(gyro_bias, dtype=_F64).reshape(3)
+            if not np.all(np.isfinite(b)):
+                raise ValueError("gyro_bias must be finite")
+            self._bias = np.clip(b, -self.bias_limit_rad_s, self.bias_limit_rad_s)
+        self._gate_weight = 0.0
+        self._steps = 0
+        self._gate_pass_steps = 0
+        self.compensator.reset()
+
+    @property
+    def quat_wxyz(self) -> np.ndarray:
+        return self._q.copy()
+
+    @property
+    def rpy(self) -> np.ndarray:
+        return _quat_to_rpy(self._q)
+
+    @property
+    def gyro_bias(self) -> np.ndarray:
+        return self._bias.copy()
+
+    @property
+    def gate_weight(self) -> float:
+        return self._gate_weight
+
+    @property
+    def gate_pass_rate(self) -> float:
+        return self._gate_pass_steps / self._steps if self._steps > 0 else 0.0
+
+    def update(
+        self,
+        accel: np.ndarray | Sequence[float],
+        gyro: np.ndarray | Sequence[float],
+        dt_s: float,
+        *,
+        already_body_frame: bool = False,
+    ) -> np.ndarray:
+        """Advance the filter by one sample and return the updated body ``quat_wxyz``."""
+        a_in = np.asarray(accel, dtype=_F64).reshape(3)
+        w_in = np.asarray(gyro, dtype=_F64).reshape(3)
+        if already_body_frame:
+            a_b = a_in
+            w_b = w_in
+        else:
+            a_b = self.mount_rotation @ a_in
+            w_b = self.mount_rotation @ w_in
+
+        dt = float(dt_s)
+        a_com, _, _ = self.compensator.compensate(a_b, w_b, dt)
+        a_norm = float(np.linalg.norm(a_com))
+        if a_norm > 1e-6:
+            if math.isinf(self.accel_gate_g):
+                weight = 1.0
+            else:
+                weight = max(0.0, 1.0 - abs(a_norm - self.g) / (self.accel_gate_g * self.g))
+        else:
+            weight = 0.0
+
+        self._gate_weight = weight
+        self._steps += 1
+        if weight > 0.0:
+            self._gate_pass_steps += 1
+
+        if weight > 0.0:
+            v_est = _quat_to_rot(self._q).T @ np.array([0.0, 0.0, 1.0], dtype=_F64)
+            e = np.cross(a_com / a_norm, v_est)
+        else:
+            e = np.zeros(3, dtype=_F64)
+
+        if math.isfinite(dt) and 0.0 < dt <= self.max_dt_s:
+            e_norm = float(np.linalg.norm(e))
+            if weight > 0.0 and self.ki > 0.0 and e_norm <= math.sin(self.anti_windup_rad):
+                self._bias = np.clip(
+                    self._bias - self.ki * weight * e * dt,
+                    -self.bias_limit_rad_s,
+                    self.bias_limit_rad_s,
+                )
+            w_corr = w_b - self._bias + self.kp * weight * e
+            dtheta = w_corr * dt
+            ang = float(np.linalg.norm(dtheta))
+            if ang > 1e-12:
+                dq = np.concatenate([[math.cos(0.5 * ang)], math.sin(0.5 * ang) * (dtheta / ang)])
+            else:
+                dq = np.array([1.0, 0.5 * dtheta[0], 0.5 * dtheta[1], 0.5 * dtheta[2]], dtype=_F64)
+            self._q = _qmul(self._q, dq)
+            self._q = self._q / float(np.linalg.norm(self._q))
+            if self._q[0] < 0.0:
+                self._q = -self._q
+
+        return self._q.copy()
+
+
 def sample_to_imu_state(
     frame: DbiFrame,
     channel: int = 0,
@@ -774,6 +1058,9 @@ class TorsoImuConfig:
     max_negative_jitter_us: int = 2000
     stride: int | None = None
     g: float = STANDARD_GRAVITY
+    lever_arm_m: np.ndarray | Sequence[float] = (0.0, 0.0, 0.0)
+    compensate_lever_arm: bool = False
+    alpha_lpf_hz: float = 15.0
 
     def __post_init__(self) -> None:
         if self.torso_channel is not None:
@@ -796,6 +1083,11 @@ class TorsoImuConfig:
                 raise ValueError(f"max_age_us must be in [0, IMU_AGE_UNKNOWN), got {self.max_age_us}")
         if self.max_negative_jitter_us < 0:
             raise ValueError(f"max_negative_jitter_us must be >= 0, got {self.max_negative_jitter_us}")
+        lever_vec = validate_lever_arm(self.lever_arm_m)
+        lever_vec.setflags(write=False)
+        object.__setattr__(self, "lever_arm_m", lever_vec)
+        if not math.isfinite(self.alpha_lpf_hz) or self.alpha_lpf_hz < 0.0:
+            raise ValueError(f"alpha_lpf_hz must be finite and >= 0, got {self.alpha_lpf_hz}")
 
 
 @dataclass(frozen=True)
@@ -847,6 +1139,13 @@ class HalImuDecoder:
         self.last_host_rx_ns: int | None = None
         self._last_quat_wxyz: np.ndarray | None = None
         self._last_rpy: np.ndarray | None = None
+        self._lever_comp = LeverArmCompensator(
+            self.config.lever_arm_m,
+            alpha_lpf_hz=self.config.alpha_lpf_hz,
+        )
+        self._prev_torso_sample_us: int | None = None
+        self._last_comp_accel_b: np.ndarray | None = None
+        self._last_comp_frame_seq: int | None = None
         self.last_reading: HalImuReading = HalImuReading(
             state=IMUState(valid=0, age_us=IMU_AGE_UNKNOWN),
             age_source=ImuAgeSource.UNKNOWN,
@@ -881,6 +1180,26 @@ class HalImuDecoder:
         self.last_frame = frame
         self.last_t_mcu_us = t_mcu_us
         self.last_host_rx_ns = rx_ns
+        if self.config.compensate_lever_arm and self.config.torso_channel is not None:
+            sample = frame.sample_by_channel(self.config.torso_channel)
+            if sample is not None and _health_fault_reason(sample.flags) is None:
+                accel_s, gyro_s = frame.sample_to_si(sample, g=self.config.g)
+                R = self.config.mount_rotation
+                assert isinstance(R, np.ndarray)
+                accel_b = R @ accel_s
+                gyro_b = R @ gyro_s
+                sample_t_us = (int(frame.t_us) - int(sample.dt_us)) & 0xFFFFFFFF
+                if self._prev_torso_sample_us is not None:
+                    dt_s = unwrap_u32_diff(sample_t_us, self._prev_torso_sample_us) * 1e-6
+                else:
+                    dt_s = 0.0
+                self._prev_torso_sample_us = sample_t_us
+                accel_com, _, _ = self._lever_comp.compensate(accel_b, gyro_b, dt_s)
+                self._last_comp_accel_b = accel_com.astype(_F32)
+                self._last_comp_frame_seq = frame.seq
+            else:
+                self._last_comp_accel_b = None
+                self._last_comp_frame_seq = None
         if quat_wxyz is not None:
             self.update_orientation(quat_wxyz, rpy=rpy)
 
@@ -948,6 +1267,12 @@ class HalImuDecoder:
         assert isinstance(R, np.ndarray)
         accel_b = (R @ accel_s).astype(_F32)
         gyro_b = (R @ gyro_s).astype(_F32)
+        if (
+            cfg.compensate_lever_arm
+            and self._last_comp_accel_b is not None
+            and self._last_comp_frame_seq == frame.seq
+        ):
+            accel_b = self._last_comp_accel_b.copy()
 
         age_us = IMU_AGE_UNKNOWN
         age_source = ImuAgeSource.UNKNOWN
@@ -1043,8 +1368,10 @@ __all__ = [
     "HalImuDecoder",
     "HalImuReading",
     "ImuAgeSource",
-    "TorsoImuConfig",
+    "LeverArmCompensator",
+    "MahonyImuFusion",
     "McuClockSync",
+    "TorsoImuConfig",
     "crc16",
     "crc16_ccitt_false",
     "decode",
@@ -1055,5 +1382,7 @@ __all__ = [
     "strip_dbi_frames",
     "uart_budget",
     "unwrap_u32_diff",
+    "lever_arm_accel",
+    "validate_lever_arm",
     "validate_mount_rotation",
 ]
