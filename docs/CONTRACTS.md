@@ -933,6 +933,31 @@ Low Level Control firmware list (`source/dropbear_wbc/sdk/firmware_guard.py`).
   control image, `playMode=false`, `hyperspawnAutoArm=false`, WPA2 SoftAP, and portal token auth enabled).
   Tests: `tests/test_firmware_guard.py`.
 
+### 6.4 Host DBI v1 IMU decoder & `LowState.imu` mapping (item 133)
+
+The host-side DBI v1 decoder (`source/dropbear_wbc/sdk/dbi_imu.py`, stdlib + numpy only, zero pyzmq/sim deps)
+decodes binary IMU frames emitted by `firmware_full_libs_neck.ino` (`imu stream on`) and maps them into
+`LowState.imu` (`IMUState`) with fail-closed health gating:
+
+- **Wire format (little-endian):** `0xDB 0x49`, `ver=1`, `len=N`, payload `[seq:u16, t_us:u32, cfg:u8, mask:u8,
+  dropped:u8, per-channel (flags:u8, dt40:u8, ax..gz:6xi16)]`, trailing `crc16:u16` (CRC-16/CCITT-FALSE over
+  `[ver .. payload end]`; check value `0x29B1` on `b"123456789"`). `DbiDemux` / `strip_dbi_frames()` split mixed
+  ASCII/binary UART streams without losing console text and resync on stray `0xDB` or CRC/framing faults.
+- **Clock sync (`McuClockSync`):** unwraps `uint32 t_us` across `2**32` us (~71.58 min) wraps, tracks MCU-to-host
+  offset and crystal drift via a bucketed lower-envelope estimator resilient to asymmetric positive OS/UART RX
+  jitter, and computes `age_us = (publish_ns - sample_host_ns) // 1000` for `t_sample = t_us - sample.dt_us`.
+  Fails closed to `IMU_AGE_UNKNOWN` when unsynced, implausibly negative beyond jitter tolerance, or `>= 2**32 - 1`.
+- **SI & mount rotation:** raw int16 counts convert to accel `[m/s^2]` (`g = 9.80665`) and gyro `[rad/s]` using
+  `cfg` sensitivity bits, then rotate by `R_body_from_sensor` validated in SO(3) (`validate_mount_rotation`:
+  finite 3x3, `||R^T R - I||_F < 1e-5`, `det(R) = +1`; `mount_rotation_from_axes()` builds signed axis
+  permutations). Default is identity `I_3` until physical mount calibration (item 41).
+- **Fail-closed `IMUState.valid` gate:** `sample_to_imu_state()` / `DbiToImuBridge` set `valid = 1` **only** when
+  the target channel is present, `PRESENT | CONFIGURED | FRESH` (0x07) are all set, none of `UNKNOWN_WHO |
+  SETTLING | SATURATED | VERIFY_FAIL` (0x78) are set, `age_us` is finite and non-unknown (and `<= max_age_us`
+  when configured), and all SI/orientation values are finite. Any violation emits `valid = 0` so
+  `DeployController` refuses/exits `POLICY`. Tests: `tests/test_dbi_imu.py`.
+
+
 ## 7. Velocity locomotion task `dropbear-velocity-v1` (H1 flat port; added by the locomotion component, 2026-09-24)
 
 Reason: the classic Unitree H1/G1 capability (Isaac Lab `Isaac-Velocity-Flat-H1-v0`, unitree_rl_lab
