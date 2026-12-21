@@ -956,6 +956,20 @@ decodes binary IMU frames emitted by `firmware_full_libs_neck.ino` (`imu stream 
   SETTLING | SATURATED | VERIFY_FAIL` (0x78) are set, `age_us` is finite and non-unknown (and `<= max_age_us`
   when configured), and all SI/orientation values are finite. Any violation emits `valid = 0` so
   `DeployController` refuses/exits `POLICY`. Tests: `tests/test_dbi_imu.py`.
+- **HAL torso decoder & item-41 lock (`HalImuDecoder`, `TorsoImuConfig`, item 148):**
+  - Default `TorsoImuConfig()` sets `torso_channel = None` and `mount_calibrated = False` (item 41 open),
+    so `HalImuDecoder.sample_at()` emits `LowState.imu.valid = 0` (`torso_channel_unidentified` /
+    `mount_uncalibrated`) and `DeployController` refuses `POLICY` on hardware by design.
+    `mount_calibrated = True` requires an explicit SO(3)-validated `mount_rotation`.
+  - Only `torso_channel` drives `LowState.imu.valid` and `age_us`; faults on non-torso channels do not
+    invalidate the torso channel. `require_orientation = True` (default) refuses placeholder `[1, 0, 0, 0]`
+    quaternions (`orientation_missing`) until a host orientation estimator supplies `quat_wxyz`.
+  - `sample_at(publish_ns)` evaluates `age_us` at each HAL publish tick (e.g. 200 Hz) via `McuClockSync`
+    (`ImuAgeSource.CLOCK_MAP`), advancing age linearly across inter-frame ticks and UART stalls until
+    `max_age_us` (default 60 ms) trips `age_stale` / `imu_stale`. When the clock map is disabled or
+    unsynced, `age_us` falls back to `(publish_ns - host_rx_ns) // 1000` labelled
+    `ImuAgeSource.ARRIVAL_LOWER_BOUND` (keeps `valid = 0` unless `allow_arrival_lower_bound_valid = True`).
+  - Tests: `tests/test_hal_imu_decoder.py`.
 
 
 ## 7. Velocity locomotion task `dropbear-velocity-v1` (H1 flat port; added by the locomotion component, 2026-09-24)

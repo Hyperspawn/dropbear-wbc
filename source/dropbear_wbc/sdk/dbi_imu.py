@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import IntFlag
+from enum import Enum, IntFlag
 import math
 import struct
 
@@ -713,6 +713,317 @@ class DbiToImuBridge:
         return text, states
 
 
+class ImuAgeSource(str, Enum):
+    """Provenance of ``LowState.imu.age_us`` emitted by :class:`HalImuDecoder` (item 148)."""
+
+    CLOCK_MAP = "clock_map"
+    ARRIVAL_LOWER_BOUND = "arrival_lower_bound"
+    UNKNOWN = "unknown"
+
+
+def _health_fault_reason(flags: int) -> str | None:
+    """Return a deterministic reason string if ``flags`` fails torso health gating, else ``None``."""
+    reasons: list[str] = []
+    if not (flags & DbiFlag.PRESENT):
+        reasons.append("missing_present")
+    if not (flags & DbiFlag.CONFIGURED):
+        reasons.append("missing_configured")
+    if not (flags & DbiFlag.FRESH):
+        reasons.append("missing_fresh")
+    if flags & DbiFlag.UNKNOWN_WHO:
+        reasons.append("unknown_who")
+    if flags & DbiFlag.SETTLING:
+        reasons.append("settling")
+    if flags & DbiFlag.SATURATED:
+        reasons.append("saturated")
+    if flags & DbiFlag.VERIFY_FAIL:
+        reasons.append("verify_fail")
+    return f"sensor_unhealthy:{','.join(reasons)}" if reasons else None
+
+
+def _arrival_lower_bound_age_us(host_rx_ns: int, publish_ns: int, max_negative_jitter_us: int) -> int:
+    """Compute host arrival-time age lower bound ``(publish_ns - host_rx_ns) // 1000`` [us]."""
+    delta_ns = int(publish_ns) - int(host_rx_ns)
+    if delta_ns < -int(max_negative_jitter_us) * 1000:
+        return IMU_AGE_UNKNOWN
+    if delta_ns < 0:
+        return 0
+    age_us = delta_ns // 1000
+    if age_us >= IMU_AGE_UNKNOWN:
+        return IMU_AGE_UNKNOWN
+    return int(age_us)
+
+
+@dataclass(frozen=True)
+class TorsoImuConfig:
+    """Fail-closed HAL configuration for :class:`HalImuDecoder` (CONTRACTS section 6.4, item 148).
+
+    Defaults lock out ``LowState.imu.valid`` (``torso_channel=None``, ``mount_calibrated=False``)
+    so ``DeployController`` refuses ``POLICY`` on hardware by design until bench item 41 identifies
+    the physical torso channel and calibrated ``R_body_from_sensor`` mount matrix.
+    """
+
+    torso_channel: int | None = None
+    mount_rotation: np.ndarray | Sequence[Sequence[float]] | None = None
+    mount_calibrated: bool = False
+    require_orientation: bool = True
+    max_age_us: int | None = 60_000
+    use_clock_map: bool = True
+    allow_arrival_lower_bound_valid: bool = False
+    wire_delay_us: float = 0.0
+    max_negative_jitter_us: int = 2000
+    stride: int | None = None
+    g: float = STANDARD_GRAVITY
+
+    def __post_init__(self) -> None:
+        if self.torso_channel is not None:
+            if isinstance(self.torso_channel, bool) or not isinstance(self.torso_channel, int):
+                raise TypeError(f"torso_channel must be int or None, got {type(self.torso_channel).__name__}")
+            if not 0 <= self.torso_channel <= 7:
+                raise ValueError(f"torso_channel must be in 0..7, got {self.torso_channel}")
+        if self.mount_rotation is None:
+            if self.mount_calibrated:
+                raise ValueError("mount_calibrated=True requires an explicit validated mount_rotation")
+            mat = DEFAULT_MOUNT_ROTATION
+        else:
+            mat = validate_mount_rotation(self.mount_rotation)
+            mat.setflags(write=False)
+        object.__setattr__(self, "mount_rotation", mat)
+        if self.max_age_us is not None:
+            if isinstance(self.max_age_us, bool) or not isinstance(self.max_age_us, int):
+                raise TypeError(f"max_age_us must be int or None, got {type(self.max_age_us).__name__}")
+            if not 0 <= self.max_age_us < IMU_AGE_UNKNOWN:
+                raise ValueError(f"max_age_us must be in [0, IMU_AGE_UNKNOWN), got {self.max_age_us}")
+        if self.max_negative_jitter_us < 0:
+            raise ValueError(f"max_negative_jitter_us must be >= 0, got {self.max_negative_jitter_us}")
+
+
+@dataclass(frozen=True)
+class HalImuReading:
+    """One HAL tick output from :meth:`HalImuDecoder.sample_at`."""
+
+    state: IMUState
+    age_source: ImuAgeSource
+    valid_reason: str
+    frame_seq: int | None = None
+    torso_channel: int | None = None
+    sample_flags: int = 0
+
+
+class HalImuDecoder:
+    """HAL-facing DBI v1 torso IMU decoder with item-41 calibration lock and 200 Hz tick aging (item 148).
+
+    Key guarantees:
+      - Torso-channel isolation: only ``config.torso_channel`` drives ``LowState.imu.valid`` and
+        ``age_us``; faults on non-torso channels do not invalidate the torso channel.
+      - Item-41 fail-closed default: until ``torso_channel`` is set and ``mount_calibrated=True``
+        with an explicit SO(3) ``mount_rotation``, ``LowState.imu.valid`` is always ``0`` so
+        ``DeployController`` refuses ``POLICY`` on hardware by design (notes/137).
+      - Clock-mapped age with labelled arrival lower-bound fallback: uses :class:`McuClockSync`
+        (``ImuAgeSource.CLOCK_MAP``) when enabled and synced; otherwise emits host arrival age
+        ``(publish_ns - host_rx_ns) // 1000`` labelled ``ImuAgeSource.ARRIVAL_LOWER_BOUND``.
+      - 200 Hz publish-tick aging: :meth:`sample_at` computes age at ``publish_ns`` rather than
+        freezing age at packet arrival, so UART stalls climb past ``max_age_us`` and trip ``imu_stale``.
+    """
+
+    def __init__(
+        self,
+        config: TorsoImuConfig | None = None,
+        *,
+        clock_sync: McuClockSync | None = None,
+    ) -> None:
+        self.config = TorsoImuConfig() if config is None else config
+        self.demux = DbiDemux(stride=self.config.stride)
+        self.clock_sync = (
+            clock_sync
+            if clock_sync is not None
+            else McuClockSync(
+                wire_delay_us=self.config.wire_delay_us,
+                max_negative_jitter_us=self.config.max_negative_jitter_us,
+            )
+        )
+        self.last_frame: DbiFrame | None = None
+        self.last_t_mcu_us: int | None = None
+        self.last_host_rx_ns: int | None = None
+        self._last_quat_wxyz: np.ndarray | None = None
+        self._last_rpy: np.ndarray | None = None
+        self.last_reading: HalImuReading = HalImuReading(
+            state=IMUState(valid=0, age_us=IMU_AGE_UNKNOWN),
+            age_source=ImuAgeSource.UNKNOWN,
+            valid_reason="no_frame",
+            torso_channel=self.config.torso_channel,
+        )
+
+    def update_orientation(
+        self,
+        quat_wxyz: np.ndarray | Sequence[float] | None,
+        rpy: np.ndarray | Sequence[float] | None = None,
+    ) -> None:
+        """Store fused body orientation ``quat_wxyz`` (and optional ``rpy``) for subsequent HAL ticks."""
+        if quat_wxyz is None:
+            self._last_quat_wxyz = None
+            self._last_rpy = None
+            return
+        self._last_quat_wxyz = np.asarray(quat_wxyz, dtype=_F64).reshape(4).copy()
+        self._last_rpy = None if rpy is None else np.asarray(rpy, dtype=_F32).reshape(3).copy()
+
+    def ingest_frame(
+        self,
+        frame: DbiFrame,
+        host_rx_ns: int,
+        *,
+        quat_wxyz: np.ndarray | Sequence[float] | None = None,
+        rpy: np.ndarray | Sequence[float] | None = None,
+    ) -> None:
+        """Ingest one decoded :class:`DbiFrame` received at ``host_rx_ns``."""
+        rx_ns = int(host_rx_ns)
+        t_mcu_us = self.clock_sync.update(frame.t_us, rx_ns) if self.config.use_clock_map else None
+        self.last_frame = frame
+        self.last_t_mcu_us = t_mcu_us
+        self.last_host_rx_ns = rx_ns
+        if quat_wxyz is not None:
+            self.update_orientation(quat_wxyz, rpy=rpy)
+
+    def feed_bytes(
+        self,
+        data: bytes | bytearray | memoryview,
+        host_rx_ns: int,
+        *,
+        quat_wxyz: np.ndarray | Sequence[float] | None = None,
+        rpy: np.ndarray | Sequence[float] | None = None,
+    ) -> tuple[bytes, list[DbiFrame]]:
+        """Feed raw UART bytes, ingest every decoded frame, and return ``(console_text_bytes, frames)``."""
+        text, frames = self.demux.feed(data)
+        for fr in frames:
+            self.ingest_frame(fr, host_rx_ns, quat_wxyz=quat_wxyz, rpy=rpy)
+        return text, frames
+
+    def sample_at(
+        self,
+        publish_ns: int,
+        *,
+        quat_wxyz: np.ndarray | Sequence[float] | None = None,
+        rpy: np.ndarray | Sequence[float] | None = None,
+    ) -> HalImuReading:
+        """Build a :class:`HalImuReading` (and ``LowState.imu``) evaluated at HAL publish time ``publish_ns``."""
+        pub_ns = int(publish_ns)
+        cfg = self.config
+
+        if cfg.torso_channel is None:
+            reading = HalImuReading(
+                state=IMUState(valid=0, age_us=IMU_AGE_UNKNOWN),
+                age_source=ImuAgeSource.UNKNOWN,
+                valid_reason="torso_channel_unidentified",
+                frame_seq=None if self.last_frame is None else self.last_frame.seq,
+                torso_channel=None,
+            )
+            self.last_reading = reading
+            return reading
+
+        if self.last_frame is None or self.last_host_rx_ns is None:
+            reading = HalImuReading(
+                state=IMUState(valid=0, age_us=IMU_AGE_UNKNOWN),
+                age_source=ImuAgeSource.UNKNOWN,
+                valid_reason="no_frame",
+                torso_channel=cfg.torso_channel,
+            )
+            self.last_reading = reading
+            return reading
+
+        frame = self.last_frame
+        sample = frame.sample_by_channel(cfg.torso_channel)
+        if sample is None:
+            reading = HalImuReading(
+                state=IMUState(valid=0, age_us=IMU_AGE_UNKNOWN),
+                age_source=ImuAgeSource.UNKNOWN,
+                valid_reason="torso_channel_missing",
+                frame_seq=frame.seq,
+                torso_channel=cfg.torso_channel,
+            )
+            self.last_reading = reading
+            return reading
+
+        accel_s, gyro_s = frame.sample_to_si(sample, g=cfg.g)
+        R = cfg.mount_rotation
+        assert isinstance(R, np.ndarray)
+        accel_b = (R @ accel_s).astype(_F32)
+        gyro_b = (R @ gyro_s).astype(_F32)
+
+        age_us = IMU_AGE_UNKNOWN
+        age_source = ImuAgeSource.UNKNOWN
+        if cfg.use_clock_map and self.clock_sync.synced and self.last_t_mcu_us is not None:
+            mapped = self.clock_sync.sample_age_us(self.last_t_mcu_us, sample.dt_us, pub_ns)
+            if mapped != IMU_AGE_UNKNOWN:
+                age_us = mapped
+                age_source = ImuAgeSource.CLOCK_MAP
+        if age_source == ImuAgeSource.UNKNOWN:
+            lb = _arrival_lower_bound_age_us(self.last_host_rx_ns, pub_ns, cfg.max_negative_jitter_us)
+            if lb != IMU_AGE_UNKNOWN:
+                age_us = lb
+                age_source = ImuAgeSource.ARRIVAL_LOWER_BOUND
+
+        q_in = self._last_quat_wxyz if quat_wxyz is None else np.asarray(quat_wxyz, dtype=_F64).reshape(4)
+        rpy_in = self._last_rpy if (quat_wxyz is None and rpy is None) else rpy
+        ori_reason: str | None = None
+        if q_in is None:
+            q = np.array([1.0, 0.0, 0.0, 0.0], dtype=_F32)
+            euler = np.zeros(3, dtype=_F32) if rpy_in is None else np.asarray(rpy_in, dtype=_F32).reshape(3)
+            if cfg.require_orientation:
+                ori_reason = "orientation_missing"
+        else:
+            norm = float(np.linalg.norm(q_in))
+            if not np.all(np.isfinite(q_in)) or norm <= 0.0:
+                q = np.array([1.0, 0.0, 0.0, 0.0], dtype=_F32)
+                euler = np.zeros(3, dtype=_F32)
+                ori_reason = "orientation_nonfinite"
+            else:
+                q = (q_in / norm).astype(_F32)
+                euler = _quat_to_rpy(q) if rpy_in is None else np.asarray(rpy_in, dtype=_F32).reshape(3)
+                if not np.all(np.isfinite(euler)):
+                    euler = np.zeros(3, dtype=_F32)
+                    ori_reason = "orientation_nonfinite"
+
+        si_finite = bool(np.all(np.isfinite(accel_b)) and np.all(np.isfinite(gyro_b)))
+        health_reason = _health_fault_reason(sample.flags)
+
+        if not cfg.mount_calibrated:
+            reason = "mount_uncalibrated"
+        elif health_reason is not None:
+            reason = health_reason
+        elif not si_finite:
+            reason = "nonfinite_si"
+        elif ori_reason is not None:
+            reason = ori_reason
+        elif age_source == ImuAgeSource.UNKNOWN or age_us == IMU_AGE_UNKNOWN:
+            reason = "age_unknown"
+        elif age_source == ImuAgeSource.ARRIVAL_LOWER_BOUND and not cfg.allow_arrival_lower_bound_valid:
+            reason = "clock_map_unsynced"
+        elif cfg.max_age_us is not None and age_us > cfg.max_age_us:
+            reason = "age_stale"
+        else:
+            reason = "ok"
+
+        state = IMUState(
+            quat_wxyz=q,
+            gyro=gyro_b,
+            accel=accel_b,
+            rpy=euler,
+            valid=1 if reason == "ok" else 0,
+            age_us=age_us,
+        )
+        state.validate()
+        reading = HalImuReading(
+            state=state,
+            age_source=age_source,
+            valid_reason=reason,
+            frame_seq=frame.seq,
+            torso_channel=cfg.torso_channel,
+            sample_flags=sample.flags,
+        )
+        self.last_reading = reading
+        return reading
+
+
 __all__ = [
     "DEFAULT_MOUNT_ROTATION",
     "DT_UNIT_US",
@@ -729,6 +1040,10 @@ __all__ = [
     "DbiFrame",
     "DbiSample",
     "DbiToImuBridge",
+    "HalImuDecoder",
+    "HalImuReading",
+    "ImuAgeSource",
+    "TorsoImuConfig",
     "McuClockSync",
     "crc16",
     "crc16_ccitt_false",
