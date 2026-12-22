@@ -972,6 +972,30 @@ decodes binary IMU frames emitted by `firmware_full_libs_neck.ino` (`imu stream 
   - Tests: `tests/test_hal_imu_decoder.py`.
 
 
+### 6.5 HAL L2 CAN safety-node client & 10 Hz status diagnostics (items 161, 166)
+
+The HAL-side L2 safety protocol (`source/dropbear_wbc/sdk/safety_node.py`, stdlib-only, zero sim/pyzmq deps)
+implements the per-leg CAN handshake and 10 Hz diagnostics with the ESP32 L2 safety node (`db_safety::Node`):
+
+- **Wire IDs (11-bit standard, DLC 8, little-endian):** disjoint from RMD `0x140/0x240` and MIT `0x400/0x500`:
+  - `0x7E0` (`ID_HB`, HAL -> bus, 200 Hz): `<BBHI` `[magic=0xDB, flags (bit0=armed_intent), seq:u16, session_nonce:u32]`.
+  - `0x7E1` (`ID_ARM_REQ`, HAL -> bus): `<BBHI` `[magic=0xA1, reserved=0, crc16:u16, nonce:u32]` with CRC-16/CCITT-FALSE
+    over the 8-byte frame with `crc16=0`.
+  - `0x7E2` (`ID_ARM_ACK`, safety -> bus): `<BBBBI` `[magic=0xAC, nack:ArmNack, state:SafetyState, reserved=0, nonce_echo:u32]`.
+  - `0x7E3` (`ID_TRIP`, safety -> bus): `<BBHI` `[magic=0x54, reason:TripReason, hb_gap_ms:u16, session_nonce:u32]`.
+  - `0x7E5` (`ID_STATUS`, safety -> bus, 10 Hz, item 166): `<BBHHH` `[magic=0x53, state_flags_trip:u8, tilt_mrad:u16,
+    hb_age_ms:u16, damp_tx:u16]`, where `state_flags_trip = (trip_reason << 4) | (relay_cmd << 3) | (relay_fb << 2) | state`.
+    Unknown/disabled sentinels: `tilt_mrad = 0xFFFF`, `hb_age_ms = 0xFFFF`.
+- **Fail-closed MIT TX gate (`SafetyNodeBusClient`, `MultiBusSafetyCoordinator`):**
+  - `begin_arm(nonce, now_ns)` rejects zero and previously used nonces, emits `ID_ARM_REQ`, and holds
+    `mit_tx_allowed() == False` until `ID_ARM_ACK(OK, ARMED, nonce_echo == nonce)` arrives within
+    `arm_ack_timeout_ns` (default 50 ms) when `require_arm_ack=True` (default).
+  - Receiving `ID_TRIP` immediately sets `mit_tx_allowed() = False` and latches L3 (`l3_tripped = True`) so HAL
+    yields the bus to the safety node's 500 Hz MIT damp flood (~43.3% load instead of ~75.7% overload). As defense
+    in depth against a dropped `ID_TRIP`, any `ID_STATUS` reporting `TRIP_DAMP` or `RELAY_OPEN` while armed also
+    latches L3 and stops MIT TX. Re-arming requires `clear_trip()` and a fresh session nonce.
+  - Tests: `tests/test_safety_node_hal.py`.
+
 ## 7. Velocity locomotion task `dropbear-velocity-v1` (H1 flat port; added by the locomotion component, 2026-09-24)
 
 Reason: the classic Unitree H1/G1 capability (Isaac Lab `Isaac-Velocity-Flat-H1-v0`, unitree_rl_lab
