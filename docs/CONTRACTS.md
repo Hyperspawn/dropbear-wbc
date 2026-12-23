@@ -972,6 +972,12 @@ decodes binary IMU frames emitted by `firmware_full_libs_neck.ino` (`imu stream 
   - Tests: `tests/test_hal_imu_decoder.py`.
 
 
+- **Deploy IMU calibration, level trim, HOLD ZARU, and age-compensated forward prediction (`CalibratedImuPipeline`, `forward_predict_quat`, `compute_imu_age_budget`, items 140 & 143):**
+  - `CalibratedImuPipeline` starts in `ImuCalibState.CALIBRATING` and requires a continuous 2.0 s supported still window (`gyro_std <= 0.5 deg/s`, `accel_std <= 0.05 m/s^2`, `||a|-g| <= 0.15 g`, `|bias| <= 25 deg/s`). Standing-balance sway (1.3-2.4 deg/s) fails the window by design; `>= 30 s` without a clean window latches `ImuCalibState.FAULT`. When attached to `HalImuDecoder(..., pipeline=...)`, `LowState.imu.valid` stays `0` (`imu_calibrating` / `imu_calibration_fault`) until `RUNNING`.
+  - `apply_level_trim_from_stand(known_quat_wxyz)` absorbs residual mount tilt and accelerometer zero-g offset into a yaw-free roll/pitch trim quaternion at a kinematically known stand pose.
+  - In `HOLD` (`in_hold=True`), ZARU re-estimates all 3 gyro bias axes (including yaw) on 1.0 s still windows (`gyro_std < 0.15 deg/s`, `|mean - bias| < 0.5 deg/s`), rejecting slow turns `> 0.5 deg/s` and clearing its buffer whenever `in_hold=False`.
+  - Opt-in `TorsoImuConfig.forward_predict_orientation=True` advances `quat_wxyz` and `rpy` on SO(3) by `bias_corrected_gyro * min(age_s, max_predict_age_us * 1e-6)` when `age_source == CLOCK_MAP`. `compute_imu_age_budget()` tracks the UART/DLPF/USB/HAL-phase p50/p99 age budget (5-ch 100 Hz 115200 polled > 21 ms p99 vs torso-only 1-ch 200 Hz 921600 event-driven 8.75 ms p99 <= 15 ms target). Tests: `tests/test_imu_calib_zaru_predict.py`.
+
 ### 6.5 HAL L2 CAN safety-node client & 10 Hz status diagnostics (items 161, 166)
 
 The HAL-side L2 safety protocol (`source/dropbear_wbc/sdk/safety_node.py`, stdlib-only, zero sim/pyzmq deps)

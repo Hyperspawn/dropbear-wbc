@@ -606,6 +606,114 @@ def _quat_to_rot(q: np.ndarray) -> np.ndarray:
     )
 
 
+def _qconj(q: np.ndarray) -> np.ndarray:
+    """Conjugate of unit quaternion ``(w, x, y, z)``."""
+    return np.array([q[0], -q[1], -q[2], -q[3]], dtype=_F64)
+
+
+def _qexp(rv: np.ndarray) -> np.ndarray:
+    """SO(3) exponential map from rotation vector ``rv`` [rad] to unit ``quat_wxyz``."""
+    v = np.asarray(rv, dtype=_F64).reshape(3)
+    ang = float(np.linalg.norm(v))
+    if ang > 1e-12:
+        q = np.concatenate([[math.cos(0.5 * ang)], math.sin(0.5 * ang) * (v / ang)])
+    else:
+        q = np.array([1.0, 0.5 * v[0], 0.5 * v[1], 0.5 * v[2]], dtype=_F64)
+    q = q / float(np.linalg.norm(q))
+    if q[0] < 0.0:
+        q = -q
+    return q
+
+
+def quat_from_accel(
+    accel_b: np.ndarray | Sequence[float],
+    yaw0: float = 0.0,
+) -> np.ndarray:
+    """Body->world ``quat_wxyz`` whose body-frame up aligns with specific force ``accel_b``."""
+    a = np.asarray(accel_b, dtype=_F64).reshape(3)
+    if not np.all(np.isfinite(a)):
+        raise ValueError("accel_b must be finite")
+    n = float(np.linalg.norm(a))
+    if n <= 1e-9:
+        raise ValueError("accel_b must have positive norm")
+    fx, fy, fz = a / n
+    roll = math.atan2(fy, fz)
+    pitch = math.atan2(-fx, math.hypot(fy, fz))
+    cr, sr = math.cos(0.5 * roll), math.sin(0.5 * roll)
+    cp, sp = math.cos(0.5 * pitch), math.sin(0.5 * pitch)
+    cy, sy = math.cos(0.5 * float(yaw0)), math.sin(0.5 * float(yaw0))
+    q = np.array(
+        [
+            cr * cp * cy + sr * sp * sy,
+            sr * cp * cy - cr * sp * sy,
+            cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy,
+        ],
+        dtype=_F64,
+    )
+    q = q / float(np.linalg.norm(q))
+    if q[0] < 0.0:
+        q = -q
+    return q
+
+
+def level_trim_from_stand(
+    accel_mean_b: np.ndarray | Sequence[float],
+    known_quat_wxyz: np.ndarray | Sequence[float] = (1.0, 0.0, 0.0, 0.0),
+) -> np.ndarray:
+    """Compute yaw-free roll/pitch trim ``q_trim`` so ``q_body = q_filter * q_trim`` at a known stand pose.
+
+    Absorbs residual mount tilt and accelerometer zero-g offset at a kinematically known level
+    stand orientation (notes/38 sec 4, item 140).
+    """
+    q_known = np.asarray(known_quat_wxyz, dtype=_F64).reshape(4)
+    qn = float(np.linalg.norm(q_known))
+    if not np.all(np.isfinite(q_known)) or qn <= 0.0:
+        raise ValueError("known_quat_wxyz must be finite with positive norm")
+    q_known = q_known / qn
+    _, _, yaw_known = _quat_to_rpy(q_known)
+    q_f = quat_from_accel(accel_mean_b, yaw0=float(yaw_known))
+    d = _qmul(_qconj(q_f), q_known)
+    _, _, yaw_d = _quat_to_rpy(d)
+    q_trim = _qmul(_qconj(q_f), _qmul(_qexp(np.array([0.0, 0.0, -float(yaw_d)])), q_known))
+    q_trim = q_trim / float(np.linalg.norm(q_trim))
+    if q_trim[0] < 0.0:
+        q_trim = -q_trim
+    return q_trim
+
+
+def forward_predict_quat(
+    quat_wxyz: np.ndarray | Sequence[float],
+    gyro_body_rad_s: np.ndarray | Sequence[float],
+    age_s: float,
+    *,
+    max_age_s: float = 0.025,
+) -> np.ndarray:
+    """Forward-predict body->world ``quat_wxyz`` by ``gyro_body_rad_s * clamp(age_s, 0, max_age_s)``.
+
+    Compensates per-frame IMU transport/fusion age on SO(3) (item 143).
+    """
+    q = np.asarray(quat_wxyz, dtype=_F64).reshape(4)
+    w = np.asarray(gyro_body_rad_s, dtype=_F64).reshape(3)
+    qn = float(np.linalg.norm(q))
+    if not np.all(np.isfinite(q)) or qn <= 0.0:
+        raise ValueError("quat_wxyz must be finite with positive norm")
+    if not np.all(np.isfinite(w)):
+        raise ValueError("gyro_body_rad_s must be finite")
+    if not math.isfinite(max_age_s) or max_age_s < 0.0:
+        raise ValueError(f"max_age_s must be finite and >= 0, got {max_age_s}")
+    if not math.isfinite(age_s):
+        raise ValueError(f"age_s must be finite, got {age_s}")
+    dt = min(max(float(age_s), 0.0), float(max_age_s))
+    q_unit = q / qn
+    if dt <= 0.0:
+        return (-q_unit) if q_unit[0] < 0.0 else q_unit
+    q_pred = _qmul(q_unit, _qexp(w * dt))
+    q_pred = q_pred / float(np.linalg.norm(q_pred))
+    if q_pred[0] < 0.0:
+        q_pred = -q_pred
+    return q_pred
+
 def lever_arm_accel(
     gyro_b: np.ndarray | Sequence[float],
     ang_accel_b: np.ndarray | Sequence[float],
@@ -751,6 +859,9 @@ class MahonyImuFusion:
         )
         self._q: np.ndarray = np.array([1.0, 0.0, 0.0, 0.0], dtype=_F64)
         self._bias: np.ndarray = np.zeros(3, dtype=_F64)
+        self._static_bias: np.ndarray = np.zeros(3, dtype=_F64)
+        self._level_trim: np.ndarray | None = None
+        self._last_gyro_corr: np.ndarray = np.zeros(3, dtype=_F64)
         self._gate_weight: float = 0.0
         self._steps: int = 0
         self._gate_pass_steps: int = 0
@@ -759,8 +870,11 @@ class MahonyImuFusion:
         self,
         quat_wxyz: np.ndarray | Sequence[float] | None = None,
         gyro_bias: np.ndarray | Sequence[float] | None = None,
+        *,
+        static_bias: np.ndarray | Sequence[float] | None = None,
+        level_trim: np.ndarray | Sequence[float] | None = None,
     ) -> None:
-        """Reset orientation, gyro bias estimate, gate statistics, and lever-arm compensator."""
+        """Reset orientation, gyro bias estimate, level trim, gate statistics, and lever-arm compensator."""
         if quat_wxyz is None:
             self._q = np.array([1.0, 0.0, 0.0, 0.0], dtype=_F64)
         else:
@@ -769,6 +883,8 @@ class MahonyImuFusion:
             if not np.all(np.isfinite(q)) or n <= 0.0:
                 raise ValueError("quat_wxyz must be finite with positive norm")
             self._q = q / n
+            if self._q[0] < 0.0:
+                self._q = -self._q
         if gyro_bias is None:
             self._bias = np.zeros(3, dtype=_F64)
         else:
@@ -776,22 +892,79 @@ class MahonyImuFusion:
             if not np.all(np.isfinite(b)):
                 raise ValueError("gyro_bias must be finite")
             self._bias = np.clip(b, -self.bias_limit_rad_s, self.bias_limit_rad_s)
+        if static_bias is None:
+            self._static_bias = np.zeros(3, dtype=_F64)
+        else:
+            sb = np.asarray(static_bias, dtype=_F64).reshape(3)
+            if not np.all(np.isfinite(sb)):
+                raise ValueError("static_bias must be finite")
+            self._static_bias = sb.copy()
+        self.set_level_trim(level_trim)
+        self._last_gyro_corr = np.zeros(3, dtype=_F64)
         self._gate_weight = 0.0
         self._steps = 0
         self._gate_pass_steps = 0
         self.compensator.reset()
 
+    def set_level_trim(self, q_trim: np.ndarray | Sequence[float] | None) -> None:
+        """Set or clear the roll/pitch level-trim quaternion ``q_trim`` (``q_body = q_filter * q_trim``)."""
+        if q_trim is None:
+            self._level_trim = None
+            return
+        qt = np.asarray(q_trim, dtype=_F64).reshape(4)
+        n = float(np.linalg.norm(qt))
+        if not np.all(np.isfinite(qt)) or n <= 0.0:
+            raise ValueError("level_trim must be finite with positive norm")
+        qt = qt / n
+        if qt[0] < 0.0:
+            qt = -qt
+        self._level_trim = qt
+
+    def apply_zaru_bias(self, new_total_bias: np.ndarray | Sequence[float]) -> None:
+        """Set total gyro bias from a ZARU update and zero the online integral term."""
+        b = np.asarray(new_total_bias, dtype=_F64).reshape(3)
+        if not np.all(np.isfinite(b)):
+            raise ValueError("new_total_bias must be finite")
+        self._static_bias = b.copy()
+        self._bias = np.zeros(3, dtype=_F64)
+
     @property
     def quat_wxyz(self) -> np.ndarray:
+        if self._level_trim is None:
+            return self._q.copy()
+        q = _qmul(self._q, self._level_trim)
+        q = q / float(np.linalg.norm(q))
+        return (-q) if q[0] < 0.0 else q
+
+    @property
+    def raw_quat_wxyz(self) -> np.ndarray:
         return self._q.copy()
 
     @property
     def rpy(self) -> np.ndarray:
-        return _quat_to_rpy(self._q)
+        return _quat_to_rpy(self.quat_wxyz)
 
     @property
     def gyro_bias(self) -> np.ndarray:
+        return (self._static_bias + self._bias).copy()
+
+    @property
+    def static_bias(self) -> np.ndarray:
+        return self._static_bias.copy()
+
+    @property
+    def online_bias(self) -> np.ndarray:
         return self._bias.copy()
+
+    @property
+    def level_trim(self) -> np.ndarray | None:
+        return None if self._level_trim is None else self._level_trim.copy()
+
+    @property
+    def bias_corrected_gyro(self) -> np.ndarray:
+        if self._level_trim is None:
+            return self._last_gyro_corr.copy()
+        return _quat_to_rot(self._level_trim).T @ self._last_gyro_corr
 
     @property
     def gate_weight(self) -> float:
@@ -849,20 +1022,380 @@ class MahonyImuFusion:
                     -self.bias_limit_rad_s,
                     self.bias_limit_rad_s,
                 )
-            w_corr = w_b - self._bias + self.kp * weight * e
-            dtheta = w_corr * dt
-            ang = float(np.linalg.norm(dtheta))
-            if ang > 1e-12:
-                dq = np.concatenate([[math.cos(0.5 * ang)], math.sin(0.5 * ang) * (dtheta / ang)])
-            else:
-                dq = np.array([1.0, 0.5 * dtheta[0], 0.5 * dtheta[1], 0.5 * dtheta[2]], dtype=_F64)
-            self._q = _qmul(self._q, dq)
+            total_bias = self._static_bias + self._bias
+            self._last_gyro_corr = w_b - total_bias
+            w_corr = self._last_gyro_corr + self.kp * weight * e
+            self._q = _qmul(self._q, _qexp(w_corr * dt))
             self._q = self._q / float(np.linalg.norm(self._q))
             if self._q[0] < 0.0:
                 self._q = -self._q
+        else:
+            self._last_gyro_corr = w_b - (self._static_bias + self._bias)
 
-        return self._q.copy()
+        return self.quat_wxyz
 
+
+class ImuCalibState(str, Enum):
+    """Deploy IMU calibration lifecycle state (notes/38 F5, item 140)."""
+
+    CALIBRATING = "calibrating"
+    RUNNING = "running"
+    FAULT = "fault"
+
+
+@dataclass(frozen=True)
+class ImuCalibrationConfig:
+    """Thresholds for supported still-window gyro-bias calibration and HOLD ZARU (notes/38, item 140).
+
+    Standing under balance produces 1.3-2.4 deg/s sway, which deliberately fails
+    ``max_gyro_std_rad_s`` (0.5 deg/s); calibration must run while the robot is supported.
+    """
+
+    window_s: float = 2.0
+    timeout_s: float = 30.0
+    min_samples: int = 10
+    max_gyro_std_rad_s: float = math.radians(0.5)
+    max_accel_std_m_s2: float = 0.05
+    max_gravity_err_g: float = 0.15
+    max_bias_rad_s: float = math.radians(25.0)
+    zaru_enabled: bool = True
+    zaru_window_s: float = 1.0
+    zaru_min_samples: int = 10
+    zaru_max_gyro_std_rad_s: float = math.radians(0.15)
+    zaru_max_step_rad_s: float = math.radians(0.5)
+    zaru_alpha: float = 0.5
+    max_predict_age_s: float = 0.025
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.window_s) or self.window_s <= 0.0:
+            raise ValueError(f"window_s must be finite and > 0, got {self.window_s}")
+        if not math.isfinite(self.timeout_s) or self.timeout_s < self.window_s:
+            raise ValueError(f"timeout_s must be >= window_s, got {self.timeout_s}")
+        if self.min_samples < 2:
+            raise ValueError(f"min_samples must be >= 2, got {self.min_samples}")
+        if not math.isfinite(self.max_gyro_std_rad_s) or self.max_gyro_std_rad_s <= 0.0:
+            raise ValueError("max_gyro_std_rad_s must be finite and > 0")
+        if not math.isfinite(self.max_accel_std_m_s2) or self.max_accel_std_m_s2 <= 0.0:
+            raise ValueError("max_accel_std_m_s2 must be finite and > 0")
+        if not math.isfinite(self.max_gravity_err_g) or self.max_gravity_err_g <= 0.0:
+            raise ValueError("max_gravity_err_g must be finite and > 0")
+        if not math.isfinite(self.max_bias_rad_s) or self.max_bias_rad_s <= 0.0:
+            raise ValueError("max_bias_rad_s must be finite and > 0")
+        if not math.isfinite(self.zaru_window_s) or self.zaru_window_s <= 0.0:
+            raise ValueError("zaru_window_s must be finite and > 0")
+        if self.zaru_min_samples < 2:
+            raise ValueError("zaru_min_samples must be >= 2")
+        if not math.isfinite(self.zaru_max_gyro_std_rad_s) or self.zaru_max_gyro_std_rad_s <= 0.0:
+            raise ValueError("zaru_max_gyro_std_rad_s must be finite and > 0")
+        if not math.isfinite(self.zaru_max_step_rad_s) or self.zaru_max_step_rad_s <= 0.0:
+            raise ValueError("zaru_max_step_rad_s must be finite and > 0")
+        if not math.isfinite(self.zaru_alpha) or not (0.0 < self.zaru_alpha <= 1.0):
+            raise ValueError(f"zaru_alpha must be in (0, 1], got {self.zaru_alpha}")
+        if not math.isfinite(self.max_predict_age_s) or self.max_predict_age_s < 0.0:
+            raise ValueError("max_predict_age_s must be finite and >= 0")
+
+
+@dataclass(frozen=True)
+class ImuCalibrationResult:
+    """Outcome of evaluating one still-stand calibration window."""
+
+    ok: bool
+    reason: str
+    gyro_bias: np.ndarray
+    accel_mean: np.ndarray
+    gyro_std: np.ndarray
+    accel_std: np.ndarray
+    samples: int
+
+
+def evaluate_still_window(
+    gyro_b: np.ndarray | Sequence[Sequence[float]],
+    accel_b: np.ndarray | Sequence[Sequence[float]],
+    config: ImuCalibrationConfig | None = None,
+    *,
+    g: float = STANDARD_GRAVITY,
+) -> ImuCalibrationResult:
+    """Evaluate a body-frame ``(N, 3)`` still-stand window for gyro-bias calibration (notes/38)."""
+    cfg = ImuCalibrationConfig() if config is None else config
+    gw = np.asarray(gyro_b, dtype=_F64)
+    aw = np.asarray(accel_b, dtype=_F64)
+    if gw.ndim != 2 or aw.ndim != 2 or gw.shape[1] != 3 or aw.shape[1] != 3 or len(gw) != len(aw):
+        raise ValueError(f"gyro_b and accel_b must have matching shape (N, 3), got {gw.shape} and {aw.shape}")
+    n = int(len(gw))
+    if n < cfg.min_samples:
+        z = np.zeros(3, dtype=_F64)
+        return ImuCalibrationResult(False, "too_few_samples", z, z, z, z, n)
+    if not (np.all(np.isfinite(gw)) and np.all(np.isfinite(aw))):
+        z = np.zeros(3, dtype=_F64)
+        return ImuCalibrationResult(False, "nonfinite_samples", z, z, z, z, n)
+    g_mean = gw.mean(axis=0)
+    a_mean = aw.mean(axis=0)
+    g_std = gw.std(axis=0)
+    a_std = aw.std(axis=0)
+    if bool(np.any(g_std > cfg.max_gyro_std_rad_s)):
+        return ImuCalibrationResult(False, "gyro_moving", g_mean, a_mean, g_std, a_std, n)
+    if bool(np.any(a_std > cfg.max_accel_std_m_s2)):
+        return ImuCalibrationResult(False, "accel_moving", g_mean, a_mean, g_std, a_std, n)
+    if abs(float(np.linalg.norm(a_mean)) - float(g)) > cfg.max_gravity_err_g * float(g):
+        return ImuCalibrationResult(False, "accel_norm", g_mean, a_mean, g_std, a_std, n)
+    if bool(np.any(np.abs(g_mean) > cfg.max_bias_rad_s)):
+        return ImuCalibrationResult(False, "bias_out_of_spec", g_mean, a_mean, g_std, a_std, n)
+    return ImuCalibrationResult(True, "ok", g_mean, a_mean, g_std, a_std, n)
+
+
+@dataclass(frozen=True)
+class ImuAgeBudget:
+    """End-to-end IMU age budget breakdown for a DBI v1 UART + HAL configuration (items 140, 143)."""
+
+    channels: int
+    imu_hz: float
+    baud: int
+    event_driven_hal: bool
+    frame_bytes: int
+    wire_ms: float
+    dlpf_delay_ms: float
+    hal_phase_p50_ms: float
+    hal_phase_p99_ms: float
+    p50_ms: float
+    p99_ms: float
+    uart_utilization_pct: float
+    meets_target_p99: bool
+
+
+def compute_imu_age_budget(
+    *,
+    channels: int,
+    imu_hz: float,
+    baud: int = 115200,
+    event_driven_hal: bool = False,
+    hal_hz: float = 200.0,
+    dlpf_delay_ms: float = 5.0,
+    usb_p50_ms: float = 1.0,
+    usb_p99_ms: float = 2.5,
+    mcu_jitter_p50_ms: float = 0.25,
+    mcu_jitter_p99_ms: float = 1.0,
+    target_p99_ms: float = 15.0,
+) -> ImuAgeBudget:
+    """Compute analytical p50/p99 IMU age budget and UART utilization (items 140, 143)."""
+    if imu_hz <= 0.0 or not math.isfinite(imu_hz):
+        raise ValueError(f"imu_hz must be finite and > 0, got {imu_hz}")
+    if baud <= 0:
+        raise ValueError(f"baud must be > 0, got {baud}")
+    if not event_driven_hal and (hal_hz <= 0.0 or not math.isfinite(hal_hz)):
+        raise ValueError(f"hal_hz must be finite and > 0, got {hal_hz}")
+    fb, _, util = uart_budget(channels, imu_hz, baud)
+    wire_ms = (fb * 10.0 / float(baud)) * 1000.0
+    if event_driven_hal:
+        phase_p50 = 0.0
+        phase_p99 = 0.0
+    else:
+        eff_period_ms = 1000.0 / min(float(imu_hz), float(hal_hz))
+        phase_p50 = 0.5 * eff_period_ms
+        phase_p99 = 0.99 * eff_period_ms
+    p50_ms = float(dlpf_delay_ms) + wire_ms + float(usb_p50_ms) + float(mcu_jitter_p50_ms) + phase_p50
+    p99_ms = float(dlpf_delay_ms) + wire_ms + float(usb_p99_ms) + float(mcu_jitter_p99_ms) + phase_p99
+    return ImuAgeBudget(
+        channels=int(channels),
+        imu_hz=float(imu_hz),
+        baud=int(baud),
+        event_driven_hal=bool(event_driven_hal),
+        frame_bytes=int(fb),
+        wire_ms=wire_ms,
+        dlpf_delay_ms=float(dlpf_delay_ms),
+        hal_phase_p50_ms=phase_p50,
+        hal_phase_p99_ms=phase_p99,
+        p50_ms=p50_ms,
+        p99_ms=p99_ms,
+        uart_utilization_pct=float(util),
+        meets_target_p99=p99_ms <= float(target_p99_ms),
+    )
+
+
+class CalibratedImuPipeline:
+    """Deploy IMU calibration + Mahony fusion + level trim + HOLD ZARU + gyro forward prediction.
+
+    Implements the full deploy calibration lifecycle (notes/38 F5, items 140 & 143):
+      1. ``CALIBRATING``: collects a continuous 2.0 s still window while the robot is supported
+         (motion/sway restarts the window; >= 30 s without a clean window latches ``FAULT``).
+      2. ``RUNNING``: runs :class:`MahonyImuFusion` with SO(3) ``mount_rotation`` and full
+         lever-arm compensation; optionally applies ``apply_level_trim_from_stand()`` at a
+         kinematically known pose to absorb residual mount tilt + accel zero-g offset.
+      3. ``ZARU`` (in ``HOLD`` only): when ``in_hold=True``, re-estimates all 3 gyro bias axes
+         (including yaw) on 1.0 s still windows while rejecting slow turns > 0.5 deg/s.
+      4. ``predict_orientation(age_s)``: forward-predicts ``quat_wxyz`` by bias-corrected gyro.
+    """
+
+    def __init__(
+        self,
+        *,
+        fusion: MahonyImuFusion | None = None,
+        config: ImuCalibrationConfig | None = None,
+    ) -> None:
+        self.fusion = MahonyImuFusion() if fusion is None else fusion
+        self.config = ImuCalibrationConfig() if config is None else config
+        self.state: ImuCalibState = ImuCalibState.CALIBRATING
+        self.reason: str = "calibrating"
+        self.last_cal_result: ImuCalibrationResult | None = None
+        self._elapsed_s: float = 0.0
+        self._cal_win_dt_s: float = 0.0
+        self._cal_gyro: list[np.ndarray] = []
+        self._cal_accel: list[np.ndarray] = []
+        self._zaru_dt_s: float = 0.0
+        self._zaru_gyro: list[np.ndarray] = []
+        self.cal_rejects: int = 0
+        self.zaru_updates: int = 0
+        self.zaru_rejects: int = 0
+
+    def reset(self) -> None:
+        """Reset pipeline back to ``CALIBRATING`` and clear fusion state and counters."""
+        self.fusion.reset()
+        self.state = ImuCalibState.CALIBRATING
+        self.reason = "calibrating"
+        self.last_cal_result = None
+        self._elapsed_s = 0.0
+        self._cal_win_dt_s = 0.0
+        self._cal_gyro.clear()
+        self._cal_accel.clear()
+        self._zaru_dt_s = 0.0
+        self._zaru_gyro.clear()
+        self.cal_rejects = 0
+        self.zaru_updates = 0
+        self.zaru_rejects = 0
+
+    @property
+    def quat_wxyz(self) -> np.ndarray:
+        return self.fusion.quat_wxyz
+
+    @property
+    def rpy(self) -> np.ndarray:
+        return self.fusion.rpy
+
+    @property
+    def gyro_bias(self) -> np.ndarray:
+        return self.fusion.gyro_bias
+
+    @property
+    def bias_corrected_gyro(self) -> np.ndarray:
+        return self.fusion.bias_corrected_gyro
+
+    def update(
+        self,
+        accel: np.ndarray | Sequence[float],
+        gyro: np.ndarray | Sequence[float],
+        dt_s: float,
+        *,
+        already_body_frame: bool = False,
+        in_hold: bool = False,
+    ) -> ImuCalibState:
+        """Advance calibration/fusion by one sample and return the current :class:`ImuCalibState`."""
+        dt = float(dt_s)
+        if not math.isfinite(dt) or dt < 0.0:
+            dt = 0.0
+        if self.state == ImuCalibState.FAULT:
+            return self.state
+
+        a_in = np.asarray(accel, dtype=_F64).reshape(3)
+        w_in = np.asarray(gyro, dtype=_F64).reshape(3)
+        if already_body_frame:
+            a_b, w_b = a_in, w_in
+        else:
+            a_b = self.fusion.mount_rotation @ a_in
+            w_b = self.fusion.mount_rotation @ w_in
+
+        if self.state == ImuCalibState.CALIBRATING:
+            self._elapsed_s += dt
+            self._cal_win_dt_s += dt
+            self._cal_gyro.append(w_b)
+            self._cal_accel.append(a_b)
+            if self._cal_win_dt_s + 1e-9 >= self.config.window_s and len(self._cal_gyro) >= self.config.min_samples:
+                res = evaluate_still_window(
+                    np.asarray(self._cal_gyro, dtype=_F64),
+                    np.asarray(self._cal_accel, dtype=_F64),
+                    self.config,
+                    g=self.fusion.g,
+                )
+                self.last_cal_result = res
+                if res.ok:
+                    q0 = quat_from_accel(res.accel_mean, yaw0=0.0)
+                    self.fusion.reset(q0, static_bias=res.gyro_bias)
+                    self.state = ImuCalibState.RUNNING
+                    self.reason = "ok"
+                    self._cal_gyro.clear()
+                    self._cal_accel.clear()
+                    self._cal_win_dt_s = 0.0
+                else:
+                    self.cal_rejects += 1
+                    self._cal_gyro.clear()
+                    self._cal_accel.clear()
+                    self._cal_win_dt_s = 0.0
+                    if self._elapsed_s >= self.config.timeout_s:
+                        self.state = ImuCalibState.FAULT
+                        self.reason = f"cal_timeout:{res.reason}"
+                    else:
+                        self.reason = f"calibrating:{res.reason}"
+            elif self._elapsed_s + 1e-9 >= self.config.timeout_s:
+                self.state = ImuCalibState.FAULT
+                last_r = "too_few_samples" if self.last_cal_result is None else self.last_cal_result.reason
+                self.reason = f"cal_timeout:{last_r}"
+            return self.state
+
+        self.fusion.update(a_b, w_b, dt, already_body_frame=True)
+        if in_hold and self.config.zaru_enabled:
+            self._zaru_dt_s += dt
+            self._zaru_gyro.append(w_b)
+            if self._zaru_dt_s + 1e-9 >= self.config.zaru_window_s and len(self._zaru_gyro) >= self.config.zaru_min_samples:
+                gw = np.asarray(self._zaru_gyro, dtype=_F64)
+                self._zaru_gyro.clear()
+                self._zaru_dt_s = 0.0
+                if np.all(np.isfinite(gw)) and bool(np.all(gw.std(axis=0) < self.config.zaru_max_gyro_std_rad_s)):
+                    step = gw.mean(axis=0) - self.fusion.gyro_bias
+                    if bool(np.all(np.abs(step) < self.config.zaru_max_step_rad_s)):
+                        new_bias = self.fusion.gyro_bias + self.config.zaru_alpha * step
+                        if bool(np.all(np.abs(new_bias) <= self.config.max_bias_rad_s)):
+                            self.fusion.apply_zaru_bias(new_bias)
+                            self.zaru_updates += 1
+                        else:
+                            self.zaru_rejects += 1
+                    else:
+                        self.zaru_rejects += 1
+        else:
+            if self._zaru_gyro:
+                self._zaru_gyro.clear()
+                self._zaru_dt_s = 0.0
+        return self.state
+
+    def apply_level_trim_from_stand(
+        self,
+        known_quat_wxyz: np.ndarray | Sequence[float] = (1.0, 0.0, 0.0, 0.0),
+        *,
+        accel_mean_b: np.ndarray | Sequence[float] | None = None,
+    ) -> np.ndarray:
+        """Compute and apply level trim at a kinematically known stand pose (requires ``RUNNING``)."""
+        if self.state != ImuCalibState.RUNNING:
+            raise RuntimeError(f"cannot apply level trim while pipeline state is {self.state.value}")
+        acc_m = accel_mean_b if accel_mean_b is not None else (
+            None if self.last_cal_result is None else self.last_cal_result.accel_mean
+        )
+        if acc_m is None:
+            raise RuntimeError("no still-stand accel_mean_b available for level trim")
+        q_trim = level_trim_from_stand(acc_m, known_quat_wxyz)
+        self.fusion.set_level_trim(q_trim)
+        return q_trim
+
+    def predict_orientation(
+        self,
+        age_s: float,
+        *,
+        max_age_s: float | None = None,
+    ) -> np.ndarray:
+        """Forward-predict the level-trimmed ``quat_wxyz`` by ``bias_corrected_gyro * age_s``."""
+        cap = self.config.max_predict_age_s if max_age_s is None else float(max_age_s)
+        return forward_predict_quat(
+            self.fusion.quat_wxyz,
+            self.fusion.bias_corrected_gyro,
+            age_s,
+            max_age_s=cap,
+        )
 
 def sample_to_imu_state(
     frame: DbiFrame,
@@ -1061,6 +1594,8 @@ class TorsoImuConfig:
     lever_arm_m: np.ndarray | Sequence[float] = (0.0, 0.0, 0.0)
     compensate_lever_arm: bool = False
     alpha_lpf_hz: float = 15.0
+    forward_predict_orientation: bool = False
+    max_predict_age_us: int = 25_000
 
     def __post_init__(self) -> None:
         if self.torso_channel is not None:
@@ -1088,6 +1623,10 @@ class TorsoImuConfig:
         object.__setattr__(self, "lever_arm_m", lever_vec)
         if not math.isfinite(self.alpha_lpf_hz) or self.alpha_lpf_hz < 0.0:
             raise ValueError(f"alpha_lpf_hz must be finite and >= 0, got {self.alpha_lpf_hz}")
+        if isinstance(self.max_predict_age_us, bool) or not isinstance(self.max_predict_age_us, int):
+            raise TypeError("max_predict_age_us must be int")
+        if not 0 <= self.max_predict_age_us < IMU_AGE_UNKNOWN:
+            raise ValueError(f"max_predict_age_us must be in [0, IMU_AGE_UNKNOWN), got {self.max_predict_age_us}")
 
 
 @dataclass(frozen=True)
@@ -1123,6 +1662,7 @@ class HalImuDecoder:
         config: TorsoImuConfig | None = None,
         *,
         clock_sync: McuClockSync | None = None,
+        pipeline: CalibratedImuPipeline | None = None,
     ) -> None:
         self.config = TorsoImuConfig() if config is None else config
         self.demux = DbiDemux(stride=self.config.stride)
@@ -1134,11 +1674,13 @@ class HalImuDecoder:
                 max_negative_jitter_us=self.config.max_negative_jitter_us,
             )
         )
+        self.pipeline = pipeline
         self.last_frame: DbiFrame | None = None
         self.last_t_mcu_us: int | None = None
         self.last_host_rx_ns: int | None = None
         self._last_quat_wxyz: np.ndarray | None = None
         self._last_rpy: np.ndarray | None = None
+        self._last_bias_corr_gyro: np.ndarray | None = None
         self._lever_comp = LeverArmCompensator(
             self.config.lever_arm_m,
             alpha_lpf_hz=self.config.alpha_lpf_hz,
@@ -1173,6 +1715,7 @@ class HalImuDecoder:
         *,
         quat_wxyz: np.ndarray | Sequence[float] | None = None,
         rpy: np.ndarray | Sequence[float] | None = None,
+        in_hold: bool = False,
     ) -> None:
         """Ingest one decoded :class:`DbiFrame` received at ``host_rx_ns``."""
         rx_ns = int(host_rx_ns)
@@ -1180,7 +1723,7 @@ class HalImuDecoder:
         self.last_frame = frame
         self.last_t_mcu_us = t_mcu_us
         self.last_host_rx_ns = rx_ns
-        if self.config.compensate_lever_arm and self.config.torso_channel is not None:
+        if (self.config.compensate_lever_arm or self.pipeline is not None) and self.config.torso_channel is not None:
             sample = frame.sample_by_channel(self.config.torso_channel)
             if sample is not None and _health_fault_reason(sample.flags) is None:
                 accel_s, gyro_s = frame.sample_to_si(sample, g=self.config.g)
@@ -1194,9 +1737,23 @@ class HalImuDecoder:
                 else:
                     dt_s = 0.0
                 self._prev_torso_sample_us = sample_t_us
-                accel_com, _, _ = self._lever_comp.compensate(accel_b, gyro_b, dt_s)
-                self._last_comp_accel_b = accel_com.astype(_F32)
-                self._last_comp_frame_seq = frame.seq
+                if self.config.compensate_lever_arm:
+                    accel_com, _, _ = self._lever_comp.compensate(accel_b, gyro_b, dt_s)
+                    self._last_comp_accel_b = accel_com.astype(_F32)
+                    self._last_comp_frame_seq = frame.seq
+                if self.pipeline is not None:
+                    st = self.pipeline.update(
+                        accel_b,
+                        gyro_b,
+                        dt_s,
+                        already_body_frame=True,
+                        in_hold=in_hold,
+                    )
+                    if st == ImuCalibState.RUNNING:
+                        self.update_orientation(self.pipeline.quat_wxyz, rpy=self.pipeline.rpy)
+                        self._last_bias_corr_gyro = self.pipeline.bias_corrected_gyro.astype(_F32)
+                    else:
+                        self._last_bias_corr_gyro = None
             else:
                 self._last_comp_accel_b = None
                 self._last_comp_frame_seq = None
@@ -1311,8 +1868,22 @@ class HalImuDecoder:
         si_finite = bool(np.all(np.isfinite(accel_b)) and np.all(np.isfinite(gyro_b)))
         health_reason = _health_fault_reason(sample.flags)
 
+        if self.pipeline is not None and self.pipeline.state == ImuCalibState.RUNNING and self._last_bias_corr_gyro is not None:
+            gyro_out = self._last_bias_corr_gyro.copy()
+        else:
+            gyro_out = gyro_b
+
+        calib_reason: str | None = None
+        if self.pipeline is not None:
+            if self.pipeline.state == ImuCalibState.CALIBRATING:
+                calib_reason = "imu_calibrating"
+            elif self.pipeline.state == ImuCalibState.FAULT:
+                calib_reason = "imu_calibration_fault"
+
         if not cfg.mount_calibrated:
             reason = "mount_uncalibrated"
+        elif calib_reason is not None:
+            reason = calib_reason
         elif health_reason is not None:
             reason = health_reason
         elif not si_finite:
@@ -1328,9 +1899,25 @@ class HalImuDecoder:
         else:
             reason = "ok"
 
+        if (
+            reason == "ok"
+            and cfg.forward_predict_orientation
+            and age_source == ImuAgeSource.CLOCK_MAP
+            and age_us != IMU_AGE_UNKNOWN
+            and age_us > 0
+        ):
+            q_pred = forward_predict_quat(
+                q,
+                gyro_out,
+                age_us * 1e-6,
+                max_age_s=cfg.max_predict_age_us * 1e-6,
+            )
+            q = q_pred.astype(_F32)
+            euler = _quat_to_rpy(q_pred)
+
         state = IMUState(
             quat_wxyz=q,
-            gyro=gyro_b,
+            gyro=gyro_out,
             accel=accel_b,
             rpy=euler,
             valid=1 if reason == "ok" else 0,
@@ -1385,4 +1972,14 @@ __all__ = [
     "lever_arm_accel",
     "validate_lever_arm",
     "validate_mount_rotation",
+    "CalibratedImuPipeline",
+    "ImuAgeBudget",
+    "ImuCalibState",
+    "ImuCalibrationConfig",
+    "ImuCalibrationResult",
+    "compute_imu_age_budget",
+    "evaluate_still_window",
+    "forward_predict_quat",
+    "level_trim_from_stand",
+    "quat_from_accel",
 ]
