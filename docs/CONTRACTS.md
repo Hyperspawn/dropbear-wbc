@@ -1069,3 +1069,21 @@ and evidence: `docs/GROOT.md`, `logs/tabletop/`.
 - **Splits.** `data/groot/placements/tabletop_push_v1.json`: 400 `train` + 50 `heldout` placements from disjoint seed
   streams. Data is collected on `train` only; `heldout` is for success rates (scripted baseline 42/50).
 
+### 6.6 Per-block sample timestamps & phase-locked HAL timing (item 144)
+
+- **Per-block sample timestamps (`SampleTimes` in `LowState.sample_times`):**
+  - `LowState.stamp_ns` records publish time only (`time.perf_counter_ns()` at send) and hides 13-33 ms of upstream
+    IMU and CAN transport lag (notes/39 F6). `LowState.sample_times` is an optional additive wire block
+    (`"sample_times": {imu_sample_ns, motor_rx_ns, lowcmd_rx_ns, can_tx_ns}`, host monotonic int64 ns; `0` =
+    `SAMPLE_TIME_UNKNOWN`) appended last to `LowState._canonical()` so pre-144 senders keep their exact CRC bytes.
+  - `build_lowstate_sample_times()` populates `LowState.stamp_ns`, `LowState.sample_times`, `imu.age_us`, and
+    `motor.age_us` from one set of host timestamps so wire ages and timestamps cannot diverge.
+  - Consumers use `SampleTimes.end_to_end_imu_age_ms(consumer_ns)` and `end_to_end_motor_ages_ms(consumer_ns)` to
+    measure true sensor-to-policy age, and `cmd_to_tx_us()` to measure LowCmd-to-CAN-TX dispatch latency.
+- **Phase-locked 200 Hz HAL scheduler & immediate LowCmd TX (`source/dropbear_wbc/sdk/hal_timing.py`):**
+  - `HalPhaseLockScheduler` phase-locks the 200 Hz CAN round grid to the 50 Hz policy tick with bounded per-round
+    slew (`max_slew_us = 400`, keeping round period within 4.6-5.4 ms) and lead `phase_lead_us = 1500` so fresh
+    motor replies arrive just before policy read.
+  - On `LowCmd` arrival, `plan_lowcmd_tx()` dispatches CAN `0x400` immediately (subject to `min_tx_gap_us = 1500`
+    guard interval against in-flight rounds), cutting action delay p99 by ~50% (~8.4 ms -> ~4.1 ms, notes/39 G).
+  - Tests: `tests/test_hal_timing_and_sample_times.py`.

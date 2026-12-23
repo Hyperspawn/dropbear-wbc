@@ -70,6 +70,8 @@ IMU_AGE_UNKNOWN = 0xFFFFFFFF
 """``IMUState.age_us`` sentinel: the producer does not know the sample age (treated as stale)."""
 
 MOTOR_AGE_UNKNOWN = 0xFFFFFFFF
+SAMPLE_TIME_UNKNOWN = 0
+"""Host monotonic sample timestamp [ns] sentinel meaning unknown / unset (valid timestamps are > 0)."""
 """``MotorStateBlock.age_us`` sentinel: the producer does not know that slot's sample age (treated as stale)."""
 
 TAU_SRC_DIRECT = 0
@@ -205,6 +207,7 @@ def _from_bin(blob: bytes, dtype: np.dtype, n: int, name: str) -> np.ndarray:
 
 
 _U32 = np.dtype("<u4")
+_I64 = np.dtype("<i8")
 
 
 def motion_mode_tau_valid(tau_nm: Any, rail_nm: Any = MOTION_MODE_TAU_RAIL_NM) -> np.ndarray:
@@ -673,6 +676,119 @@ class ArmState:
         return struct.pack("<IB", int(self.nonce), int(self.armed))
 
 
+@dataclass
+class SampleTimes:
+    """Per-block host monotonic sample timestamps [ns] in ``LowState.sample_times`` (item 144, F6).
+
+    ``LowState.stamp_ns`` is publish time only and hides the 13-33 ms upstream sensor/transport lag.
+    Carrying per-block host-mapped sample timestamps lets consumers measure true end-to-end age
+    (``consumer_ns - sample_ns``) and command-to-CAN-TX latency.
+
+    Attributes:
+        imu_sample_ns: torso IMU sample time mapped to host monotonic clock [ns] (0 = unknown).
+        motor_rx_ns: int64[NUM_MOTORS] per-motor CAN 0x500 reply RX timestamp [ns] (0 = unknown).
+        lowcmd_rx_ns: host monotonic RX time of the latest LowCmd applied on this round [ns] (0 = none).
+        can_tx_ns: host monotonic TX time of the CAN 0x400 round carrying that LowCmd [ns] (0 = none).
+
+    Optional on the wire (``"sample_times"``); a pre-144 sender omits it and decodes as ``None``.
+    CRC: appended after every other canonical block when present so pre-144 CRCs are unchanged.
+    """
+
+    imu_sample_ns: int = SAMPLE_TIME_UNKNOWN
+    motor_rx_ns: np.ndarray = field(default_factory=lambda: np.full(NUM_MOTORS, SAMPLE_TIME_UNKNOWN, dtype=_I64))
+    lowcmd_rx_ns: int = SAMPLE_TIME_UNKNOWN
+    can_tx_ns: int = SAMPLE_TIME_UNKNOWN
+
+    def __post_init__(self) -> None:
+        self.motor_rx_ns = np.asarray(self.motor_rx_ns, dtype=_I64).reshape(-1).copy()
+
+    @classmethod
+    def zeros(cls, n: int = NUM_MOTORS) -> "SampleTimes":
+        return cls(
+            imu_sample_ns=SAMPLE_TIME_UNKNOWN,
+            motor_rx_ns=np.full(n, SAMPLE_TIME_UNKNOWN, dtype=_I64),
+            lowcmd_rx_ns=SAMPLE_TIME_UNKNOWN,
+            can_tx_ns=SAMPLE_TIME_UNKNOWN,
+        )
+
+    def validate(self, n: int = NUM_MOTORS) -> None:
+        for fname in ("imu_sample_ns", "lowcmd_rx_ns", "can_tx_ns"):
+            val = getattr(self, fname)
+            if isinstance(val, bool) or not isinstance(val, (int, np.integer)) or int(val) < 0:
+                raise ValueError(f"sample_times.{fname}: expected non-negative int64, got {val!r}")
+        arr = np.asarray(self.motor_rx_ns)
+        if arr.shape != (n,) or arr.dtype != _I64:
+            raise ValueError(f"sample_times.motor_rx_ns: expected {_I64} shape ({n},), got {arr.dtype} {arr.shape}")
+        if (arr < 0).any():
+            raise ValueError("sample_times.motor_rx_ns: timestamps must be non-negative")
+
+    def imu_age_us(self, publish_ns: int) -> int:
+        s = int(self.imu_sample_ns)
+        if s <= SAMPLE_TIME_UNKNOWN or publish_ns < s:
+            return IMU_AGE_UNKNOWN
+        return min((int(publish_ns) - s) // 1000, IMU_AGE_UNKNOWN - 1)
+
+    def motor_ages_us(self, publish_ns: int) -> np.ndarray:
+        pub = int(publish_ns)
+        out = np.full(self.motor_rx_ns.shape, MOTOR_AGE_UNKNOWN, dtype=_U32)
+        valid = (self.motor_rx_ns > SAMPLE_TIME_UNKNOWN) & (self.motor_rx_ns <= pub)
+        if valid.any():
+            ages = (pub - self.motor_rx_ns[valid]) // 1000
+            out[valid] = np.minimum(ages, MOTOR_AGE_UNKNOWN - 1).astype(_U32)
+        return out
+
+    def cmd_to_tx_us(self) -> int | None:
+        if (self.lowcmd_rx_ns <= SAMPLE_TIME_UNKNOWN or self.can_tx_ns <= SAMPLE_TIME_UNKNOWN
+                or self.can_tx_ns < self.lowcmd_rx_ns):
+            return None
+        return (int(self.can_tx_ns) - int(self.lowcmd_rx_ns)) // 1000
+
+    def end_to_end_imu_age_ms(self, consumer_ns: int) -> float | None:
+        s = int(self.imu_sample_ns)
+        if s <= SAMPLE_TIME_UNKNOWN or consumer_ns < s:
+            return None
+        return (int(consumer_ns) - s) * 1e-6
+
+    def end_to_end_motor_ages_ms(self, consumer_ns: int) -> np.ndarray:
+        c = int(consumer_ns)
+        out = np.full(self.motor_rx_ns.shape, np.nan, dtype=np.float64)
+        valid = (self.motor_rx_ns > SAMPLE_TIME_UNKNOWN) & (self.motor_rx_ns <= c)
+        if valid.any():
+            out[valid] = (c - self.motor_rx_ns[valid]) * 1e-6
+        return out
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "imu_sample_ns": int(self.imu_sample_ns),
+            "motor_rx_ns": self.motor_rx_ns.astype(_I64, copy=False).tobytes(),
+            "lowcmd_rx_ns": int(self.lowcmd_rx_ns),
+            "can_tx_ns": int(self.can_tx_ns),
+        }
+
+    @classmethod
+    def from_wire(cls, d: Any, n: int = NUM_MOTORS) -> "SampleTimes":
+        if not isinstance(d, dict):
+            raise ValueError(f"sample_times: expected map, got {type(d).__name__}")
+        for k in ("imu_sample_ns", "motor_rx_ns", "lowcmd_rx_ns", "can_tx_ns"):
+            if k not in d:
+                raise ValueError(f"sample_times: missing key {k!r}")
+        st = cls(
+            imu_sample_ns=int(d["imu_sample_ns"]),
+            motor_rx_ns=_from_bin(d["motor_rx_ns"], _I64, n, "sample_times.motor_rx_ns"),
+            lowcmd_rx_ns=int(d["lowcmd_rx_ns"]),
+            can_tx_ns=int(d["can_tx_ns"]),
+        )
+        st.validate(n)
+        return st
+
+    def _canonical(self) -> bytes:
+        return (
+            struct.pack("<q", int(self.imu_sample_ns))
+            + self.motor_rx_ns.astype(_I64, copy=False).tobytes()
+            + struct.pack("<qq", int(self.lowcmd_rx_ns), int(self.can_tx_ns))
+        )
+
+
 def _header(tick: int, stamp_ns: int) -> bytes:
     return struct.pack("<Iq", int(tick) & 0xFFFFFFFF, int(stamp_ns))
 
@@ -775,6 +891,7 @@ class LowState:
     neck: MotorStateBlock | None = None
     sim: SimState | None = None
     arm: ArmState | None = None
+    sample_times: SampleTimes | None = None
     crc: int = 0
 
     @property
@@ -794,6 +911,8 @@ class LowState:
             self.neck.validate(NUM_NECK, "neck")
         if self.arm is not None:
             self.arm.validate()
+        if self.sample_times is not None:
+            self.sample_times.validate(NUM_MOTORS)
 
     def _canonical(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
                    neck_src: bool = True) -> bytes:
@@ -805,6 +924,8 @@ class LowState:
             parts.append(self.sim._canonical())
         if self.arm is not None:  # item 413: appended last, so pre-413 messages keep their CRC bytes
             parts.append(self.arm._canonical())
+        if self.sample_times is not None:  # item 144: appended last, so pre-144 messages keep their CRC bytes
+            parts.append(self.sample_times._canonical())
         return b"".join(parts)
 
     def compute_crc(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
@@ -821,6 +942,7 @@ class LowState:
             "neck": None if self.neck is None else self.neck.to_wire(),
             "sim": None if self.sim is None else self.sim.to_wire(), "crc": self.crc,
             **({} if self.arm is None else {"arm": self.arm.to_wire()}),
+            **({} if self.sample_times is None else {"sample_times": self.sample_times.to_wire()}),
         }, use_bin_type=True)
 
     @classmethod
@@ -838,7 +960,9 @@ class LowState:
                   motor=MotorStateBlock.from_wire(d["motor"], NUM_MOTORS, "motor"),
                   neck=None if neck is None else MotorStateBlock.from_wire(neck, NUM_NECK, "neck"),
                   sim=None if sim is None else SimState.from_wire(sim),
-                  arm=None if d.get("arm") is None else ArmState.from_wire(d["arm"]), crc=int(d["crc"]))
+                  arm=None if d.get("arm") is None else ArmState.from_wire(d["arm"]),
+                  sample_times=None if d.get("sample_times") is None else SampleTimes.from_wire(d["sample_times"], NUM_MOTORS),
+                  crc=int(d["crc"]))
         if verify_crc and msg.compute_crc(imu_health=imu_h, motor_health=mot_h, **src) != msg.crc:
             raise CrcError(
                 f"LowState CRC mismatch: got {msg.crc:#010x}, "
