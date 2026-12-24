@@ -1087,3 +1087,45 @@ and evidence: `docs/GROOT.md`, `logs/tabletop/`.
   - On `LowCmd` arrival, `plan_lowcmd_tx()` dispatches CAN `0x400` immediately (subject to `min_tx_gap_us = 1500`
     guard interval against in-flight rounds), cutting action delay p99 by ~50% (~8.4 ms -> ~4.1 ms, notes/39 G).
   - Tests: `tests/test_hal_timing_and_sample_times.py`.
+
+### 6.7 HAL slow-status round: RMD 0x9A / 0x9C, thermal + fault flags, item-84 interleave guard (item 158)
+
+The motion-mode reply (`0x500 + ID`) carries p / v / t only, so the HAL adds a slow status round
+(`source/dropbear_wbc/sdk/slow_status.py`, stdlib + numpy only, zero sim/pyzmq deps):
+
+- **Frames (RMD protocol V3.9 / V4.2 sec 2.14-2.15, CAN 2.0A, DLC 8, little-endian):** request `0x140 + id`
+  `[cmd, 0 x 7]`; reply `0x240 + id`.
+  - `0x9A` reply: `[0x9A, temperature:int8 degC, 0, brake:u8 (0/1), voltage:u16 0.1 V, errorState:u16]`.
+  - `0x9C` reply: `[0x9C, temperature:int8 degC, iq:int16 0.01 A, speed:int16 dps, angle:int16 deg]`.
+  - Decoders reject a wrong reply ID range, DLC != 8, command-byte mismatch and brake byte > 1; the scheduler counts
+    them in `rx_errors` and never raises into the RT loop. Unsolicited `0x9A` (RMD `0x20` error-status
+    transmission, 100 ms while in error) is accepted and counted.
+- **`errorState` (`RmdErrorFlag`):** 0x0002 stall, 0x0004 low voltage, 0x0008 over voltage, 0x0010 over current,
+  0x0040 power overrun, 0x0080 calibration parameter write error, 0x0100 overspeed, 0x1000 motor over-temperature,
+  0x2000 encoder calibration error. Default fatal mask (`fault` latches): manual level 1 (stall, over current,
+  calibration write) + motor over-temperature + encoder calibration error; the rest are warnings (kept raw).
+- **`LowState.motor` wire additions (optional, all-or-none):** `error_flags` (`<u2[n]`, raw `errorState`),
+  `fault` (`u1[n]`, `MOTOR_FAULT_FAULTED = 1`: fatal `errorState`, thermal trip, status timeout or interleave drop)
+  and `status_age_us` (`<u4[n]`, age of the last 0x9A/0x9C sample, `MOTOR_AGE_UNKNOWN` = none). Absent (fields
+  `None`) the motor map and CRC are byte-identical to a pre-158 sender; present, they follow `tau_src` in the
+  canonical CRC bytes and require `tau_valid` / `age_us` / `tau_src`. `LowState.motor.temperature` carries the
+  last sampled temperature (unchanged layout). Absent decodes as "no slow-status data", never as healthy.
+- **Scheduler (`SlowStatusScheduler`, `SlowStatusConfig`):** per-bus round-robin, 1 query per 200 Hz tick per bus,
+  sent after that tick's MIT frames; default 3-bus map can0 = left leg (6), can1 = right leg (6), can2 = arms (10)
+  (`MOTOR_CAN_IDS`). Modes `0x9A` only, `0x9C` only, or alternating (default; per lap). Temperature refresh
+  6 x 5 = 30 ms on a leg bus, 50 ms on the arm bus; `errorState` / `iq` every 60 / 100 ms alternating (30 / 50 ms
+  0x9A-only); worst-case detection = period + 1 tick. Thermal warn 85 C (5 K hysteresis), trip 100 C (notes/36,
+  notes/362; latched). Status timeout: 3 laps without any reply while polling (90 ms legs, 150 ms arms).
+  `apply_to_lowstate()` fills the four motor fields; `iq_a(now, max_age_us)` feeds `tau_est_with_iq_fallback`.
+  `clear_faults()` (operator re-arm) keeps a slot faulted while its cause persists.
+- **Item 84 bench gate (`InterleavePolicy`):** default `OFF_UNTIL_BENCH_VERIFIED` sends no 0x9A / 0x9C on a bus in
+  motion mode (no timeout faults while suspended; `status_age_us` grows). `POLL_9A_ONLY` / `POLL_9A_AND_9C` may be
+  set only after the bench shows the motor stays in motion mode. Then a drop detector latches
+  `interleave_drop_detected`, faults the slot and suspends the bus (or motor) when a queried motor sends no `0x500`
+  within `drop_detect_ticks = 3` ticks; only `resume_polling()` clears it.
+- **Bus load (`compute_bus_load`, classical CAN 1 Mbit/s, DLC 8: 111 bit nominal, 135 bit worst-case stuffed incl.
+  3-bit intermission):** leg bus MIT 32.4 % + L2 `0x7E0`/`0x7E5` 2.835 % + slow status 5.4 % = **40.6 %** worst
+  (33.4 % nominal); arm bus MIT 54.0 % + slow 5.4 % = **59.4 %** worst (48.8 % nominal). With item 144 immediate
+  LowCmd TX at its +50 rounds/s upper bound the arm bus reaches 72.9 % (> 70 % ceiling): keep the arm bus at
+  `poll_every_n_ticks = 2` (70.2 %) or avoid the extra arm rounds.
+- Tests: `tests/test_slow_status.py`.

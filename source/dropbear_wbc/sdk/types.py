@@ -28,6 +28,13 @@ Units and frames:
       A pre-health sender omits both keys; decode fills ``tau_valid=1`` (legacy ``tau_est`` kept) and unknown age,
       and CRC is checked over the legacy motor bytes. Unlike IMU health (fail-closed on absent), motor health
       fails open on absent so existing sim / bridge frames keep working. Added for item 85.
+    * ``MotorStateBlock.error_flags`` (uint16[n], raw RMD 0x9A ``errorState``), ``fault`` (uint8[n],
+      :data:`MOTOR_FAULT_FAULTED` = latched HAL fault) and ``status_age_us`` (uint32[n], age of the last 0x9A/0x9C
+      sample, :data:`MOTOR_AGE_UNKNOWN` = never / polling suspended) are an optional all-or-none group filled by the
+      HAL slow-status round (:mod:`dropbear_wbc.sdk.slow_status`, item 158). Absent on the wire (all three ``None``)
+      the message bytes and CRC are identical to a pre-158 sender; present, they are appended after ``tau_src`` in
+      the canonical CRC bytes. Absent decodes as "no slow-status data" (fields stay ``None``; views read 0 / 0 /
+      unknown age), never as "healthy".
     * ``SimState`` is privileged, simulation-only ground truth in the world
       frame. It never exists on hardware; policies that need it are sim-only.
 
@@ -81,6 +88,15 @@ TAU_SRC_IQ_KT = 1
 """``MotorStateBlock.tau_src``: ``tau_est`` was substituted by the producer as ``sign * iq * Kt`` (0x9C / 0xA1 ``iq``)."""
 
 TAU_SRC_VALUES = (TAU_SRC_DIRECT, TAU_SRC_IQ_KT)
+
+MOTOR_FAULT_OK = 0
+"""``MotorStateBlock.fault``: no latched slow-status fault on this slot (item 158)."""
+
+MOTOR_FAULT_FAULTED = 1
+"""``MotorStateBlock.fault``: the HAL latched a fault on this slot: fatal RMD 0x9A ``errorState`` bit, thermal trip,
+slow-status reply timeout, or a motion-mode drop after a 0x9A/0x9C query (item 158, CONTRACTS sec 6.7)."""
+
+MOTOR_FAULT_VALUES = (MOTOR_FAULT_OK, MOTOR_FAULT_FAULTED)
 
 MOTION_MODE_TAU_RAIL_NM = 24.0
 """MyActuator motion-mode (0x500) ``t`` / ``t_ff`` field ceiling [N*m] on RMD protocol V3.9 motors only (X8 Pro, X10 1:7,
@@ -207,6 +223,7 @@ def _from_bin(blob: bytes, dtype: np.dtype, n: int, name: str) -> np.ndarray:
 
 
 _U32 = np.dtype("<u4")
+_U16 = np.dtype("<u2")
 _I64 = np.dtype("<i8")
 
 
@@ -358,6 +375,10 @@ class MotorState:
     temperature = property(lambda s: float(s._block.temperature[s._i]))
     tau_valid = property(lambda s: int(s._block.tau_valid[s._i]))
     age_us = property(lambda s: int(s._block.age_us[s._i]))
+    error_flags = property(lambda s: 0 if s._block.error_flags is None else int(s._block.error_flags[s._i]))
+    fault = property(lambda s: MOTOR_FAULT_OK if s._block.fault is None else int(s._block.fault[s._i]))
+    status_age_us = property(lambda s: MOTOR_AGE_UNKNOWN if s._block.status_age_us is None
+                             else int(s._block.status_age_us[s._i]))
 
     def __repr__(self) -> str:
         return (f"MotorState(mode={self.mode}, q={self.q:.4f}, dq={self.dq:.4f}, ddq={self.ddq:.3f}, "
@@ -382,6 +403,11 @@ class MotorStateBlock:
         tau_src: uint8[n]; where ``tau_est`` came from: :data:`TAU_SRC_DIRECT` (0x500 ``t`` / sim applied torque)
             or :data:`TAU_SRC_IQ_KT` (producer substituted ``iq * Kt`` for a railed ``t``). Optional on the wire;
             absent decodes as all :data:`TAU_SRC_DIRECT` and is left out of the CRC.
+        error_flags: uint16[n] or None; raw RMD 0x9A ``errorState`` bitmask (item 158).
+        fault: uint8[n] or None; :data:`MOTOR_FAULT_FAULTED` when the HAL latched a slow-status fault (item 158).
+        status_age_us: uint32[n] or None; age of the last 0x9A/0x9C sample [us] (:data:`MOTOR_AGE_UNKNOWN` = none).
+            The three slow-status fields are all present or all ``None``; setting any one fills the others with
+            defaults (0, 0, unknown). ``None`` keeps the wire bytes and CRC identical to a pre-158 sender.
     """
 
     mode: np.ndarray
@@ -393,9 +419,13 @@ class MotorStateBlock:
     tau_valid: np.ndarray | None = None
     age_us: np.ndarray | None = None
     tau_src: np.ndarray | None = None
+    error_flags: np.ndarray | None = None
+    fault: np.ndarray | None = None
+    status_age_us: np.ndarray | None = None
 
     FIELDS = ("mode", "q", "dq", "ddq", "tau_est", "temperature")
     HEALTH_KEYS = ("tau_valid", "age_us")
+    STATUS_KEYS = ("error_flags", "fault", "status_age_us")
 
     def __post_init__(self) -> None:
         n = int(np.asarray(self.q).reshape(-1).shape[0])
@@ -411,6 +441,27 @@ class MotorStateBlock:
             self.tau_src = np.full(n, TAU_SRC_DIRECT, dtype=_U8)
         else:
             self.tau_src = np.asarray(self.tau_src, dtype=_U8).reshape(n).copy()
+        if self.error_flags is not None or self.fault is not None or self.status_age_us is not None:
+            self.error_flags = (np.zeros(n, _U16) if self.error_flags is None
+                                else np.asarray(self.error_flags, dtype=_U16).reshape(n).copy())
+            self.fault = (np.zeros(n, _U8) if self.fault is None
+                          else np.asarray(self.fault, dtype=_U8).reshape(n).copy())
+            self.status_age_us = (np.full(n, MOTOR_AGE_UNKNOWN, dtype=_U32) if self.status_age_us is None
+                                  else np.asarray(self.status_age_us, dtype=_U32).reshape(n).copy())
+
+    @property
+    def has_status(self) -> bool:
+        """True when the item-158 slow-status group (``error_flags``, ``fault``, ``status_age_us``) is present."""
+        return self.error_flags is not None
+
+    def ensure_status(self) -> "MotorStateBlock":
+        """Allocate the slow-status group with defaults (0 flags, no fault, unknown age) if absent; returns self."""
+        if not self.has_status:
+            n = len(self)
+            self.error_flags = np.zeros(n, _U16)
+            self.fault = np.zeros(n, _U8)
+            self.status_age_us = np.full(n, MOTOR_AGE_UNKNOWN, dtype=_U32)
+        return self
 
     @classmethod
     def zeros(cls, n: int) -> "MotorStateBlock":
@@ -452,12 +503,27 @@ class MotorStateBlock:
         if bad.any():
             raise ValueError(f"{name}.tau_src: slots {np.flatnonzero(bad).tolist()} are iq*Kt but tau_valid=0 "
                              "(a substituted torque must be marked valid; leave tau_src=0 when no fresh iq)")
+        present = [k for k in self.STATUS_KEYS if getattr(self, k) is not None]
+        if present and len(present) != len(self.STATUS_KEYS):
+            raise ValueError(f"{name}: slow-status fields {self.STATUS_KEYS} must all be set or all None, got {present}")
+        if present:
+            for k, dt in (("error_flags", _U16), ("fault", _U8), ("status_age_us", _U32)):
+                arr = np.asarray(getattr(self, k))
+                if arr.shape != (n,) or arr.dtype != dt:
+                    raise ValueError(f"{name}.{k}: expected {dt} shape ({n},), got {arr.dtype} {arr.shape}")
+            if not np.isin(self.fault, MOTOR_FAULT_VALUES).all():
+                raise ValueError(f"{name}.fault: entries must be in {MOTOR_FAULT_VALUES}, "
+                                 f"got {sorted(set(map(int, self.fault)))}")
 
     def to_wire(self) -> dict[str, bytes]:
         out = {f: getattr(self, f).tobytes() for f in self.FIELDS}
         out["tau_valid"] = np.asarray(self.tau_valid, dtype=_U8).tobytes()
         out["age_us"] = np.asarray(self.age_us, dtype=_U32).tobytes()
         out["tau_src"] = np.asarray(self.tau_src, dtype=_U8).tobytes()
+        if self.has_status:  # item 158: only when present, so pre-158 bytes are unchanged
+            out["error_flags"] = np.asarray(self.error_flags, dtype=_U16).tobytes()
+            out["fault"] = np.asarray(self.fault, dtype=_U8).tobytes()
+            out["status_age_us"] = np.asarray(self.status_age_us, dtype=_U32).tobytes()
         return out
 
     @classmethod
@@ -472,6 +538,16 @@ class MotorStateBlock:
             if "tau_valid" not in d:
                 raise ValueError(f"{name}: 'tau_src' requires 'tau_valid' and 'age_us'")
             kw["tau_src"] = _from_bin(d["tau_src"], _U8, n, f"{name}.tau_src")
+        status = [k for k in cls.STATUS_KEYS if k in d]
+        if status:
+            if len(status) != len(cls.STATUS_KEYS):
+                raise ValueError(f"{name}: slow-status keys {cls.STATUS_KEYS} must all be present or all absent, "
+                                 f"got {status}")
+            if "tau_src" not in d:
+                raise ValueError(f"{name}: slow-status keys require 'tau_valid', 'age_us' and 'tau_src'")
+            kw["error_flags"] = _from_bin(d["error_flags"], _U16, n, f"{name}.error_flags")
+            kw["fault"] = _from_bin(d["fault"], _U8, n, f"{name}.fault")
+            kw["status_age_us"] = _from_bin(d["status_age_us"], _U32, n, f"{name}.status_age_us")
         return cls(**kw)
 
     @staticmethod
@@ -484,12 +560,23 @@ class MotorStateBlock:
         """True when the motor map carries ``tau_src`` (post item-325 sender)."""
         return "tau_src" in d
 
+    @staticmethod
+    def wire_has_status(d: dict) -> bool:
+        """True when the motor map carries the item-158 slow-status keys."""
+        return "error_flags" in d
+
     def _canonical(self, health: bool = True, src: bool = True) -> bytes:
         body = b"".join(getattr(self, f).tobytes() for f in self.FIELDS)
         if not health:
             return body
         body += np.asarray(self.tau_valid, dtype=_U8).tobytes() + np.asarray(self.age_us, dtype=_U32).tobytes()
-        return body + np.asarray(self.tau_src, dtype=_U8).tobytes() if src else body
+        if not src:
+            return body
+        body += np.asarray(self.tau_src, dtype=_U8).tobytes()
+        if self.has_status:  # item 158: appended after tau_src only when present (pre-158 CRC unchanged)
+            body += (np.asarray(self.error_flags, dtype=_U16).tobytes() + np.asarray(self.fault, dtype=_U8).tobytes()
+                     + np.asarray(self.status_age_us, dtype=_U32).tobytes())
+        return body
 
 
 # --------------------------------------------------------------------------------------
