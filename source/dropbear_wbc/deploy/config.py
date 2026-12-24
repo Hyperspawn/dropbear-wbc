@@ -304,6 +304,10 @@ class FsmCfg:
     motor_tau_mask: np.ndarray | None = None
     motor_tau_invalid_steps: int = 4
     motor_tau_trust_iq: bool | np.ndarray = False
+    motor_status_gate: bool = True
+    motor_status_require: bool = False
+    motor_status_max_age_s: float | None = 0.155
+    motor_status_mask: np.ndarray | None = None
 
 
 @dataclass
@@ -778,6 +782,22 @@ def _fsm_from(d: dict | None) -> FsmCfg:
             fsm.motor_tau_mask = np.isin(np.asarray(motors.MOTOR_NAMES), m)
         else:
             fsm.motor_tau_mask = _vec(m, n, "fsm.motor_tau_mask").astype(bool)
+    if "motor_status_gate" in d:
+        fsm.motor_status_gate = bool(d["motor_status_gate"])
+    if "motor_status_require" in d:
+        fsm.motor_status_require = bool(d["motor_status_require"])
+    if "motor_status_max_age_ms" in d:
+        v = d["motor_status_max_age_ms"]
+        fsm.motor_status_max_age_s = None if v is None else float(v) * 1e-3
+    if d.get("motor_status_mask") is not None:
+        m = d["motor_status_mask"]
+        if isinstance(m, (list, tuple)) and m and isinstance(m[0], str):
+            bad = [x for x in m if x not in motors.MOTOR_NAMES]
+            if bad:
+                raise ValueError(f"fsm.motor_status_mask: unknown motor names {bad}")
+            fsm.motor_status_mask = np.isin(np.asarray(motors.MOTOR_NAMES), m)
+        else:
+            fsm.motor_status_mask = _vec(m, n, "fsm.motor_status_mask").astype(bool)
     return fsm
 
 

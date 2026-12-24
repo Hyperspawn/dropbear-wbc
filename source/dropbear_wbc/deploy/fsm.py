@@ -59,6 +59,7 @@ must not drop the robot to PASSIVE); stale ages still trip on the first sample, 
 """
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -66,7 +67,10 @@ from enum import Enum
 import numpy as np
 
 from ..sdk import motors
+from ..sdk.slow_status import RmdErrorFlag, classify_error_state
 from ..sdk.types import MOTOR_AGE_UNKNOWN, TAU_SRC_IQ_KT, LowCmd, LowState, MotorCmdBlock, MotorMode, tick_diff
+
+_LOG = logging.getLogger(__name__)
 from . import quat as Q
 from .config import DeployConfig
 from .motion import MotionReference
@@ -157,6 +161,12 @@ class DeployController:
         self.trips: list[dict] = []               # every latch set this run (kept after a re-arm, item 201)
         self.rearms: list[dict] = []              # request_rearm() attempts, accepted and refused (item 201)
         self._used_nonces: set[int] = set()       # arm nonces accepted by request_rearm(); never accepted twice
+        smask = cfg.fsm.motor_status_mask
+        self._status_mask = np.ones(n, bool) if smask is None else np.asarray(smask, bool).reshape(n)
+        self._status_tick: int | None = None
+        self._status_tick_t0 = 0.0
+        self._status_warn_last = np.zeros(n, np.uint16)
+        self.status_warnings: list[dict] = []     # error_flags warning transitions logged this run (item 507)
         self._disarm_seen = False                 # all gated motors at mode != 1 on a step since the latch was set
         self._trip_arm_nonce: int | None = None   # LowState.arm.nonce when the latch was set (item 413)
         self._arm_held: int | None = None         # nonce of the HAL arm seen armed=1 and not yet lost (item 452)
@@ -258,6 +268,75 @@ class DeployController:
             self._tau_entry_fault = "motor_tau_invalid" if np.any(railed) else "motor_tau_stale"
         self._tau_health = (fault, n_bad, worst)
         return fault, n_bad, worst
+
+    # ------------------------------------------------------------------ motor slow-status gate (item 507)
+
+    def observe_motor_status(self, low_state: LowState, t: float) -> tuple[str | None, list[int], list[int], float]:
+        """Consume ``LowState.motor.fault`` / ``error_flags`` / ``status_age_us`` at controller time ``t`` (item 507).
+
+        Returns ``(fault_reason, fault_slots, warn_slots, worst_age_s)``.
+
+        * When ``motor_status_gate`` is off: no-op ``(None, [], [], 0.0)``.
+        * When the slow-status group is absent (``not low_state.motor.has_status``): fail-closed
+          (``"motor_status_missing"``) on hardware profiles (``motor_status_require=True``), fail-open on sim
+          (``motor_status_require=False``).
+        * When present: any gated slot with ``fault != 0`` (thermal trip, fatal ``errorState``, status timeout,
+          interleave drop) faults immediately as ``"motor_status_fault:<names>"``. Non-fatal / unknown ``error_flags``
+          warning bits are edge-logged via :mod:`logging` and recorded in :attr:`status_warnings` without tripping.
+          When ``motor_status_require=True`` and ``motor_status_max_age_s`` is set, any gated slot with unknown or
+          stale effective status age (``status_age_us * 1e-6`` + LowState tick re-use time) faults as
+          ``"motor_status_stale:<names>"``."""
+        fsm = self.cfg.fsm
+        if not fsm.motor_status_gate:
+            return None, [], [], 0.0
+        tick = int(low_state.tick)
+        if tick != self._status_tick:
+            self._status_tick, self._status_tick_t0 = tick, t
+        reuse = max(0.0, t - self._status_tick_t0)
+        m = low_state.motor
+        if not m.has_status:
+            if fsm.motor_status_require:
+                return "motor_status_missing", [], [], float("inf")
+            return None, [], [], float("inf")
+        n = motors.NUM_MOTORS
+        g = self._status_mask
+        fault_arr = np.asarray(m.fault, dtype=np.uint8).reshape(n)
+        flags_arr = np.asarray(m.error_flags, dtype=np.uint16).reshape(n)
+        age_us = np.asarray(m.status_age_us, dtype=np.uint32).reshape(n)
+
+        fault_slots = np.flatnonzero(g & (fault_arr != 0)).tolist()
+        warn_slots: list[int] = []
+        for i in np.flatnonzero(g):
+            idx = int(i)
+            raw_flags = int(flags_arr[idx])
+            _, is_warn, unknown_bits = classify_error_state(raw_flags)
+            warn_bits = raw_flags if (is_warn or unknown_bits != 0) else 0
+            if warn_bits != 0:
+                warn_slots.append(idx)
+            if warn_bits != int(self._status_warn_last[idx]):
+                self._status_warn_last[idx] = warn_bits
+                if warn_bits != 0:
+                    known = RmdErrorFlag(warn_bits & ~unknown_bits)
+                    _LOG.warning(
+                        "motor slow-status warning slot=%d (%s) error_flags=0x%04x (%s) tick=%d t=%.3f",
+                        idx, motors.MOTOR_NAMES[idx], warn_bits, known.name or f"0x{warn_bits:04x}", tick, t,
+                    )
+                    self.status_warnings.append({
+                        "t": t, "tick": tick, "slot": idx, "motor": motors.MOTOR_NAMES[idx],
+                        "error_flags": warn_bits,
+                    })
+
+        ages = np.where(age_us == MOTOR_AGE_UNKNOWN, np.inf, age_us.astype(np.float64) * 1e-6 + reuse)
+        worst_age = float(np.max(ages[g])) if np.any(g) else 0.0
+
+        reason: str | None = None
+        if fault_slots:
+            reason = "motor_status_fault:" + ",".join(motors.MOTOR_NAMES[i] for i in fault_slots)
+        elif fsm.motor_status_require and fsm.motor_status_max_age_s is not None:
+            stale_slots = np.flatnonzero(g & ~(ages <= fsm.motor_status_max_age_s)).tolist()
+            if stale_slots:
+                reason = "motor_status_stale:" + ",".join(motors.MOTOR_NAMES[i] for i in stale_slots)
+        return reason, fault_slots, warn_slots, worst_age
 
     # ------------------------------------------------------------------ LowState freshness
 
@@ -366,7 +445,9 @@ class DeployController:
             elif self._trip_arm_nonce is not None and int(arm.nonce) == self._trip_arm_nonce:
                 reason = "nonce_stale"
         if reason is None:
-            fault, _ = self.observe_imu(low_state, t)
+            fault, _, _, _ = self.observe_motor_status(low_state, t)
+            if fault is None:
+                fault, _ = self.observe_imu(low_state, t)
             if fault is None:
                 fault, _, _ = self.observe_motor_tau(low_state, t)
                 if fault is None:
@@ -497,6 +578,16 @@ class DeployController:
                     self._pending.append(f"{self.state.value}->{new.value}(refused:motor_mode_off)")
                 self._last_refusal = "motor_mode_off"
                 return False
+        if new != FsmState.PASSIVE and self.cfg.fsm.motor_status_gate:
+            # item 507: refuse arming / active states on any slow-status fault, or (hw) missing/stale slow-status
+            st_fault, st_fault_slots, _, _ = self.observe_motor_status(low_state, t)
+            if st_fault is not None:
+                self._log_refusal(t, {"requested": new.value, "latched": None, "reason": st_fault,
+                                      "fault_slots": tuple(st_fault_slots)})
+                if self._last_refusal != st_fault:
+                    self._pending.append(f"{self.state.value}->{new.value}(refused:{st_fault})")
+                self._last_refusal = st_fault
+                return False
         if new == FsmState.POLICY:
             fault, _ = self.observe_imu(low_state, t)
             if fault is None:
@@ -565,6 +656,19 @@ class DeployController:
         info_extra.update(motor_tau_fault=tfault, motor_tau_n_bad=n_bad, motor_tau_age_s=tage,
                           motor_tau_n_railed=self._tau_n_railed, motor_tau_n_iq_untrusted=self._tau_n_iq,
                           motor_tau_rail_steps_max=int(self._tau_rail_steps.max(initial=0)))
+        ms_fault, ms_fault_slots, ms_warn_slots, ms_age = self.observe_motor_status(low_state, t)
+        info_extra.update(
+            motor_status_has_status=bool(low_state.motor.has_status),
+            motor_status_fault=ms_fault,
+            motor_status_fault_slots=ms_fault_slots,
+            motor_status_warn_slots=ms_warn_slots,
+            motor_status_age_s=ms_age,
+        )
+        if self.state != FsmState.PASSIVE and ms_fault is not None:
+            # Item 507: leave any active state (POLICY / HOLD / MOVE_TO_DEFAULT) to PASSIVE damping immediately
+            prev_state = self.state
+            self.state = FsmState.PASSIVE
+            self._pending.append(f"{prev_state.value}->passive({ms_fault})")
         sfault, sage, slag = self.observe_state(low_state, t, state_age_s)
         if (fault == "imu_stale" and self._reuse_owned_by_state_gate(low_state, t)):
             # Item 279: the IMU sample was fresh on arrival and has only aged because the whole LowState tick is being

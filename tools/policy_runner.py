@@ -181,6 +181,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--motor-tau-trust-iq-models", default=None,
                     help="comma-separated motor names and/or motor model names (e.g. EPS-CEM-60) whose iq*Kt torque "
                          "the motor tau gate trusts; the rest stay untrusted (item 328; overrides config)")
+    ap.add_argument("--no-motor-status-gate", action="store_true",
+                    help="disable the FSM slow-status fault/warning gate (item 507; default on)")
+    ap.add_argument("--motor-status-require", action="store_true",
+                    help="hardware profile fail-closed mode: treat absent slow-status or stale status_age_us as a "
+                         "fault (item 507; default off = sim fail-open)")
+    ap.add_argument("--motor-status-max-age-ms", type=float, default=None,
+                    help="slow-status freshness ceiling [ms] when --motor-status-require is set (default: config / 155; "
+                         "<= 0 disables the age check)")
     args = ap.parse_args(argv)
     if (args.timing_gate or args.timing_limit) and args.clock != "wall":
         ap.error("--timing-gate/--timing-limit need --clock wall (sim-clock steps carry no slot or lateness)")
@@ -442,6 +450,12 @@ def build(args) -> tuple[DeployConfig, DeployController]:
         raise SystemExit("--motor-tau-trust-iq and --motor-tau-trust-iq-models are exclusive")
     if args.motor_tau_trust_iq:
         cfg.fsm.motor_tau_trust_iq = True
+    if args.no_motor_status_gate:
+        cfg.fsm.motor_status_gate = False
+    if args.motor_status_require:
+        cfg.fsm.motor_status_require = True
+    if args.motor_status_max_age_ms is not None:
+        cfg.fsm.motor_status_max_age_s = None if args.motor_status_max_age_ms <= 0 else args.motor_status_max_age_ms * 1e-3
     if args.motor_tau_trust_iq_models:
         from dropbear_wbc.deploy.config import trust_iq_from
         try:
@@ -558,6 +572,9 @@ def main(argv=None) -> int:
                              "motor_tau_max_bad": cfg.fsm.motor_tau_max_bad,
                              "motor_tau_invalid_steps": cfg.fsm.motor_tau_invalid_steps,
                              "motor_tau_trust_iq": _trust_meta(cfg.fsm.motor_tau_trust_iq),
+                             "motor_status_gate": cfg.fsm.motor_status_gate,
+                             "motor_status_require": cfg.fsm.motor_status_require,
+                             "motor_status_max_age_s": cfg.fsm.motor_status_max_age_s,
                              "observations": [t.__dict__ for t in cfg.observations],
                              "motion_mode_gains_clamped": cfg.meta.get("motion_mode_gains_clamped")}
         ep = Endpoints(args.host, args.cmd_port, args.state_port)
@@ -844,6 +861,11 @@ def main(argv=None) -> int:
                                 "latched": ctrl.latched, "refused": ctrl.refused,
                                 "refusal_count": ctrl.refusal_count,
                                 "trips": ctrl.trips, "rearms": ctrl.rearms},
+            "motor_status_gate": {"enabled": bool(cfg.fsm.motor_status_gate),
+                                  "require": bool(cfg.fsm.motor_status_require),
+                                  "max_age_s": cfg.fsm.motor_status_max_age_s,
+                                  "warning_count": len(ctrl.status_warnings),
+                                  "warnings": ctrl.status_warnings[-50:]},
             "loop_timing": sched.summary() if sched is not None else None,
             "schedule": {"arm_wait_s": args.arm_wait_s, "entries": sched_log, "policy_at": policy_at,
                          "policy_attempts": policy_attempts, "policy_refusals": policy_refusals,

@@ -1128,4 +1128,17 @@ The motion-mode reply (`0x500 + ID`) carries p / v / t only, so the HAL adds a s
   (33.4 % nominal); arm bus MIT 54.0 % + slow 5.4 % = **59.4 %** worst (48.8 % nominal). With item 144 immediate
   LowCmd TX at its +50 rounds/s upper bound the arm bus reaches 72.9 % (> 70 % ceiling): keep the arm bus at
   `poll_every_n_ticks = 2` (70.2 %) or avoid the extra arm rounds.
-- Tests: `tests/test_slow_status.py`.
+- **HAL `tau_src=1` substitution (`SlowStatusScheduler.apply_iq_substitution`, item 507):** when `kt_nm_per_a`
+  is passed to `apply_to_lowstate()` (or via `apply_iq_substitution()`), any railed slot (`tau_valid == 0`) with
+  fresh 0x9C `iq` (default ceiling: per-bus `status_timeout_ticks`, 90 ms legs / 150 ms arms) and positive finite
+  `Kt` receives `tau_est = sign * iq * Kt`, `tau_valid = 1`, `tau_src = TAU_SRC_IQ_KT`; railed slots without fresh
+  `iq` or known `Kt` keep `tau_valid = 0` and `tau_src = TAU_SRC_DIRECT`.
+- **Deploy FSM consumption (`DeployController.observe_motor_status`, item 507):** `fsm.motor_status_gate` (default
+  on) consumes `LowState.motor.fault` / `error_flags` / `status_age_us`. Any gated slot with `fault != 0` refuses
+  entering active states (`MOVE_TO_DEFAULT` / `HOLD` / `POLICY`), refuses `request_rearm()`, and leaves any active
+  state to `PASSIVE` damping on the same step (before policy evaluation). Non-fatal / unknown `error_flags` bits
+  are edge-logged via `logging` and recorded in `status_warnings` without tripping. `fsm.motor_status_require`
+  (default off = sim fail-open; `--motor-status-require` on hardware profiles = fail-closed) also faults when the
+  slow-status group is absent (`motor_status_missing`) or effective `status_age_us` exceeds
+  `fsm.motor_status_max_age_s` (default 155 ms, ~3 arm-bus laps).
+- Tests: `tests/test_slow_status.py`, `tests/test_motor_status_fsm.py`.

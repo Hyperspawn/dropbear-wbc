@@ -24,11 +24,19 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass, field
 from enum import Enum, IntFlag
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .types import MOTOR_AGE_UNKNOWN, MOTOR_FAULT_FAULTED, MOTOR_FAULT_OK, LowState
+from .types import (
+    MOTOR_AGE_UNKNOWN,
+    MOTOR_FAULT_FAULTED,
+    MOTOR_FAULT_OK,
+    TAU_SRC_DIRECT,
+    TAU_SRC_IQ_KT,
+    LowState,
+    tau_est_with_iq_fallback,
+)
 
 # --------------------------------------------------------------------------------------
 # CAN IDs and RMD commands
@@ -379,6 +387,8 @@ class SlowStatusScheduler:
             b: tuple((int(s), int(m)) for s, m in self.cfg.bus_map[b]) for b in self.buses}
         self._id_to_slot: Dict[Tuple[str, int], int] = {
             (b, m): s for b in self.buses for s, m in self._entries[b]}
+        self._slot_to_bus: Dict[int, str] = {
+            s: b for b in self.buses for s, _ in self._entries[b]}
         self._cursor: Dict[str, int] = {b: 0 for b in self.buses}
         self._cmd_phase: Dict[str, int] = {b: 0 for b in self.buses}   # ALTERNATE: lap 0 -> 0x9A, lap 1 -> 0x9C
         self._pending: Dict[str, List[_Pending]] = {b: [] for b in self.buses}   # queries awaiting a later 0x500
@@ -413,6 +423,15 @@ class SlowStatusScheduler:
 
     def status_timeout_ticks(self, bus: str) -> int:
         return self.cfg.status_timeout_rounds * self.bus_size(bus) * self.cfg.poll_every_n_ticks
+
+    def slot_max_age_us(self) -> np.ndarray:
+        """Per-slot default freshness ceiling [us] = ``status_timeout_ticks(bus) * tick_period``."""
+        tick_us = self.cfg.tick_period_s * 1e6
+        default_ticks = max((self.status_timeout_ticks(b) for b in self.buses), default=1)
+        out = np.full(self.cfg.num_slots, int(round(default_ticks * tick_us)), dtype=np.int64)
+        for s, b in self._slot_to_bus.items():
+            out[s] = int(round(self.status_timeout_ticks(b) * tick_us))
+        return out
 
     # --- per-tick query generation ----------------------------------------------------
     def _cmd_for(self, bus: str, motion: bool) -> Optional[int]:
@@ -638,8 +657,59 @@ class SlowStatusScheduler:
             out[(self.last_9c_ns <= 0) | (age > int(max_age_us))] = np.nan
         return out
 
-    def apply_to_lowstate(self, state: LowState, now_ns: int) -> LowState:
-        """Write temperature (slots with a sample), error_flags, fault and status_age_us into ``state.motor``."""
+    def apply_iq_substitution(
+        self,
+        state: LowState,
+        now_ns: int,
+        kt_nm_per_a: Any,
+        *,
+        sign: Any = 1.0,
+        max_age_us: Optional[int] = None,
+    ) -> np.ndarray:
+        """Substitute ``sign * iq * Kt`` for railed slots (``tau_valid == 0``) using fresh 0x9C ``iq`` (item 507).
+
+        For each slot where ``state.motor.tau_valid == 0``, ``iq`` is fresh (not older than ``max_age_us``, defaulting
+        to that slot's per-bus ``status_timeout_ticks`` ceiling) and ``kt_nm_per_a`` is positive finite: writes
+        ``tau_est = sign * iq * Kt``, ``tau_valid = 1``, ``tau_src = TAU_SRC_IQ_KT``. Railed slots without fresh ``iq``
+        or known ``Kt`` stay ``tau_valid = 0`` and ``tau_src = TAU_SRC_DIRECT`` (``MotorStateBlock.validate()`` rejects
+        ``tau_src = 1`` with ``tau_valid = 0``). Non-railed slots are untouched. Returns bool mask of substituted slots."""
+        m = state.motor
+        n = self.cfg.num_slots
+        if len(m) != n:
+            raise ValueError(f"LowState.motor has {len(m)} slots, scheduler has {n}")
+        if max_age_us is not None:
+            iq = self.iq_a(now_ns, max_age_us=int(max_age_us))
+        else:
+            iq = self.iq_a_raw.copy()
+            age_us = (int(now_ns) - self.last_9c_ns) // 1000
+            iq[(self.last_9c_ns <= 0) | (age_us < 0) | (age_us > self.slot_max_age_us())] = np.nan
+        kt = np.broadcast_to(np.asarray(kt_nm_per_a, dtype=np.float64), (n,))
+        sgn = np.broadcast_to(np.asarray(sign, dtype=np.float64), (n,))
+        railed = np.asarray(m.tau_valid, dtype=np.uint8) == 0
+        can_sub = railed & np.isfinite(iq) & np.isfinite(kt) & (kt > 0.0) & np.isfinite(sgn)
+        if np.any(can_sub):
+            sub_tau = tau_est_with_iq_fallback(m.tau_est, (~can_sub).astype(np.uint8), sgn * iq, kt)
+            m.tau_est[can_sub] = sub_tau[can_sub]
+            m.tau_valid[can_sub] = 1
+            m.tau_src[can_sub] = TAU_SRC_IQ_KT
+        unresolved = railed & ~can_sub
+        if np.any(unresolved):
+            m.tau_src[unresolved] = TAU_SRC_DIRECT
+        return can_sub
+
+    def apply_to_lowstate(
+        self,
+        state: LowState,
+        now_ns: int,
+        *,
+        kt_nm_per_a: Any = None,
+        sign: Any = 1.0,
+        iq_max_age_us: Optional[int] = None,
+    ) -> LowState:
+        """Write temperature (slots with a sample), error_flags, fault and status_age_us into ``state.motor``.
+
+        When ``kt_nm_per_a`` is provided, also runs :meth:`apply_iq_substitution` so railed slots (``tau_valid == 0``)
+        with fresh 0x9C ``iq`` get ``tau_est = sign * iq * Kt``, ``tau_valid = 1`` and ``tau_src = TAU_SRC_IQ_KT``."""
         m = state.motor
         if len(m) != self.cfg.num_slots:
             raise ValueError(f"LowState.motor has {len(m)} slots, scheduler has {self.cfg.num_slots}")
@@ -649,6 +719,8 @@ class SlowStatusScheduler:
         m.error_flags[:] = self.error_flags
         m.fault[:] = self.fault
         m.status_age_us[:] = self.status_age_us(now_ns)
+        if kt_nm_per_a is not None:
+            self.apply_iq_substitution(state, now_ns, kt_nm_per_a, sign=sign, max_age_us=iq_max_age_us)
         return state
 
     def diagnostics(self, now_ns: int) -> Dict[str, object]:
