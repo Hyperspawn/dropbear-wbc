@@ -1126,8 +1126,17 @@ The motion-mode reply (`0x500 + ID`) carries p / v / t only, so the HAL adds a s
 - **Bus load (`compute_bus_load`, classical CAN 1 Mbit/s, DLC 8: 111 bit nominal, 135 bit worst-case stuffed incl.
   3-bit intermission):** leg bus MIT 32.4 % + L2 `0x7E0`/`0x7E5` 2.835 % + slow status 5.4 % = **40.6 %** worst
   (33.4 % nominal); arm bus MIT 54.0 % + slow 5.4 % = **59.4 %** worst (48.8 % nominal). With item 144 immediate
-  LowCmd TX at its +50 rounds/s upper bound the arm bus reaches 72.9 % (> 70 % ceiling): keep the arm bus at
-  `poll_every_n_ticks = 2` (70.2 %) or avoid the extra arm rounds.
+  LowCmd TX at its +50 rounds/s upper bound the arm bus reaches 72.9 % (> 70 % ceiling), and the legacy leg guard
+  `min_tx_gap_us = 1500` is shorter than a 10-motor round (2970 us worst-case MIT + slow status, causing
+  in-flight wire overlap). Use `build_bus_timing_specs()` / `MultiBusHalScheduler` (`sdk/hal_timing.py`, item 506):
+  - **3-bus default (`DEFAULT_BUS_MAP`, `immediate_tx_policy="auto"`):** wire-safe `min_tx_gap_us`
+    (`can_round_duration_us + 100 us`: 2125 us legs, 3070 us arms) and `phase_lead_us` (1770 us legs, 2850 us arms);
+    `can0`/`can1` keep immediate LowCmd TX (**48.74 %** worst), while `can2` stays on the phase-locked 200 Hz grid
+    (`immediate_lowcmd_tx=False`, **59.40 %** worst, 0 overlaps). Alternatively, `subsume_next_periodic=True` allows
+    immediate TX on `can2` by skipping the next periodic slot (<= 200 rounds/s, **59.40 %** worst, max gap < 10 ms).
+  - **4-bus hardware split (`SPLIT_ARM_BUS_MAP`, `can2` = left arm 5, `can3` = right arm 5):** every bus runs
+    wire-safe immediate LowCmd TX well below the ceiling (**48.74 %** legs, **39.15 %** per arm bus), and arm
+    slow-status refresh halves (25/50 ms vs 50/100 ms; timeout 75 ms vs 150 ms).
 - **HAL `tau_src=1` substitution (`SlowStatusScheduler.apply_iq_substitution`, item 507):** when `kt_nm_per_a`
   is passed to `apply_to_lowstate()` (or via `apply_iq_substitution()`), any railed slot (`tau_valid == 0`) with
   fresh 0x9C `iq` (default ceiling: per-bus `status_timeout_ticks`, 90 ms legs / 150 ms arms) and positive finite

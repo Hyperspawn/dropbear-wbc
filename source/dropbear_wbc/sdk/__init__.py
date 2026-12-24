@@ -11,8 +11,10 @@ from .types import (ArmState, IMU_AGE_UNKNOWN, MOTOR_FAULT_FAULTED, MOTOR_FAULT_
                     TAU_SRC_DIRECT, TAU_SRC_IQ_KT, SCHEMA, CrcError, IMUState, LowCmd, LowState, MotorCmd, MotorCmdBlock, MotorMode, MotorState,
                     MotorStateBlock, SimState, TICK_MOD, TickUnwrapper, motion_mode_tau_valid, tau_est_with_iq_fallback,
                     tick_diff)
-from .slow_status import (InterleavePolicy, RmdErrorFlag, SlowStatusConfig, SlowStatusMode, SlowStatusScheduler,
-                          compute_bus_load)
+from .slow_status import (DEFAULT_CAN_LOAD_CEILING_PCT, InterleavePolicy, RmdErrorFlag, SPLIT_ARM_BUS_MAP,
+                          SlowStatusConfig, SlowStatusMode, SlowStatusScheduler, compute_bus_load)
+from .hal_timing import (BusTimingSpec, HalPhaseLockScheduler, HalTimingConfig, MultiBusHalScheduler,
+                         build_bus_timing_specs, can_round_duration_us)
 
 __all__ = [
     "DEFAULT_KD", "DEFAULT_KP", "DEFAULT_POS", "EFFORT_LIMIT", "MOTOR_NAMES", "NECK_NAMES", "NUM_MOTORS", "NUM_NECK",
@@ -23,7 +25,9 @@ __all__ = [
     "TICK_MOD", "TickUnwrapper", "motion_mode_tau_valid", "tau_est_with_iq_fallback", "tick_diff",
     "STOP_SIGNALS", "install_stop_handler",
     "MOTOR_FAULT_FAULTED", "MOTOR_FAULT_OK", "InterleavePolicy", "RmdErrorFlag", "SlowStatusConfig", "SlowStatusMode",
-    "SlowStatusScheduler", "compute_bus_load",
+    "DEFAULT_CAN_LOAD_CEILING_PCT", "SPLIT_ARM_BUS_MAP", "SlowStatusScheduler", "compute_bus_load",
+    "BusTimingSpec", "HalPhaseLockScheduler", "HalTimingConfig", "MultiBusHalScheduler",
+    "build_bus_timing_specs", "can_round_duration_us",
 ]
 
 _TRANSPORT_NAMES = frozenset({"LOWCMD", "LOWSTATE", "ChannelFactoryInitialize", "ChannelPublisher", "ChannelSubscriber",

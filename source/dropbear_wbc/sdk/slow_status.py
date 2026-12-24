@@ -248,6 +248,17 @@ DEFAULT_BUS_MAP: Dict[str, Tuple[Tuple[int, int], ...]] = {
 DEFAULT_L2_BUSES = ("can0", "can1")
 """Buses carrying an L2 safety node (0x7E0 heartbeat 200 Hz + 0x7E5 status 10 Hz): the two leg buses."""
 
+SPLIT_ARM_BUS_MAP: Dict[str, Tuple[Tuple[int, int], ...]] = {
+    "can0": DEFAULT_BUS_MAP["can0"],                                         # left leg (6)
+    "can1": DEFAULT_BUS_MAP["can1"],                                         # right leg (6)
+    "can2": ((12, 35), (13, 34), (14, 33), (15, 32), (16, 31)),              # left arm (5)
+    "can3": ((17, 25), (18, 24), (19, 23), (20, 22), (21, 21)),              # right arm (5)
+}
+"""4-bus layout splitting the 10-motor arm bus into two 5-motor buses (can2 = left arm, can3 = right arm)."""
+
+DEFAULT_CAN_LOAD_CEILING_PCT: float = 70.0
+"""Hard worst-case stuffed classical CAN 1 Mbit/s bus load ceiling [%] (CONTRACTS sec 6.7)."""
+
 
 # --------------------------------------------------------------------------------------
 # Scheduler
