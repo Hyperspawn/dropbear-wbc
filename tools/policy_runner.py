@@ -92,6 +92,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "not match the calibration in use, with a WARNING instead of refusing (experiments only; "
                          "item 378)")
     ap.add_argument("--allow-privileged", action="store_true", help="allow sim-only observation terms")
+    ap.add_argument("--strict-kd", action="store_true",
+                    help="reject legacy/clamped sidecar or deploy.yaml kd above the motion-mode ceiling (5.0) "
+                         "instead of clamping (CONTRACTS 6.9, item 510)")
     ap.add_argument("--live_dir", type=Path, default=None,
                     help="LIVE reference (deploy.motion.LiveMotion): --motion plays first and is the idle clip; every "
                     "contract NPZ dropped into this folder (tools/text_to_motion.py) is checked like --motion and "
@@ -358,16 +361,19 @@ def build(args) -> tuple[DeployConfig, DeployController]:
         from dropbear_wbc.deploy.policy import OnnxPolicy
 
         allow_mm = getattr(args, "allow_loaded_stand_mismatch", False)
+        load_kw: dict = {"allow_loaded_stand_mismatch": allow_mm}
+        if getattr(args, "strict_kd", False):
+            load_kw["strict_kd"] = True
         if args.sidecar:
             onnx_meta = None
-            cfg = load_sidecar(args.sidecar, allow_loaded_stand_mismatch=allow_mm)
+            cfg = load_sidecar(args.sidecar, **load_kw)
             onnx_path = args.onnx or cfg.policy_path
             policy = OnnxPolicy(onnx_path, cfg.onnx_obs_input, cfg.onnx_time_input)
             if policy.metadata:
                 onnx_meta = policy.metadata
-                cfg = load_sidecar(args.sidecar, onnx_meta, allow_loaded_stand_mismatch=allow_mm)
+                cfg = load_sidecar(args.sidecar, onnx_meta, **load_kw)
         elif args.deploy_yaml:
-            cfg = load_deploy_yaml(args.deploy_yaml, allow_loaded_stand_mismatch=allow_mm)
+            cfg = load_deploy_yaml(args.deploy_yaml, **load_kw)
             onnx_path = args.onnx or cfg.policy_path
             if onnx_path is None:
                 raise SystemExit("policy mode needs an ONNX path (--onnx or 'policy:' in the yaml)")

@@ -842,8 +842,16 @@ def _obs_from_mapping(obs: dict) -> list[ObsTermCfg]:
     return terms
 
 
-def load_deploy_yaml(path: Path, allow_loaded_stand_mismatch: bool = False) -> DeployConfig:
-    """Parse a unitree_rl_lab-style ``deploy.yaml`` (with optional Dropbear extensions)."""
+def load_deploy_yaml(path: Path, allow_loaded_stand_mismatch: bool = False,
+                     strict_kd: bool = False) -> DeployConfig:
+    """Parse a unitree_rl_lab-style ``deploy.yaml`` (with optional Dropbear extensions).
+
+    kd (CONTRACTS 6.9, item 510): Unitree ``damping`` is in SDK slot order (sliced by ``motor_ids``); optional
+    Dropbear ``kd_field`` / ``kd_sim`` / ``kd_gear_ratio`` are in policy order (matching ``joint_names`` and
+    :func:`load_sidecar`). ``cfg.kd`` is always the wire ``kd_field``; ``cfg.kd_sim`` the plant damping. An
+    explicit ``kd_field`` above 5 is rejected; legacy ``damping`` above 5 is clamped with
+    ``meta["kd_contract"]["clamped"]`` diagnostics, or rejected when ``strict_kd=True``.
+    """
     path = Path(path)
     base = path.parent
     d = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -874,13 +882,26 @@ def load_deploy_yaml(path: Path, allow_loaded_stand_mismatch: bool = False) -> D
     # ``stiffness[joint_ids_map] = default_joint_stiffness``; deploy C++ ``joint_stiffness; // sdk order``,
     # applied as ``motor_cmd()[i].kp() = joint_stiffness[i]``). Every other per-joint array is in policy order.
     sdk_kp = _vec(d.get("stiffness", motors.DEFAULT_KP), motors.NUM_MOTORS, "stiffness (SDK slot order)")
-    sdk_kd = _vec(d.get("damping", motors.DEFAULT_KD), motors.NUM_MOTORS, "damping (SDK slot order)")
+    from ..sdk.kd_field import parse_kd_block
+
+    kd_src: dict[str, Any] = {k: d[k] for k in ("kd_side", "kd_map", "kd_field_clamped") if k in d}
+    for k in ("kd_field", "kd_sim", "kd_gear_ratio"):
+        if d.get(k) is not None:
+            kd_src[k] = _vec(d[k], n, k)
+    if d.get("damping") is not None:
+        sdk_kd = _vec(d["damping"], motors.NUM_MOTORS, "damping (SDK slot order)")
+        kd_src["damping"] = sdk_kd[motor_ids]
+    elif "kd_field" not in kd_src:
+        sdk_kd = _vec(motors.DEFAULT_KD, motors.NUM_MOTORS, "damping (SDK slot order)")
+        kd_src["damping"] = sdk_kd[motor_ids]
+    kd_gains = parse_kd_block(kd_src, joint_names, legacy_key="damping", strict=strict_kd, source_name="deploy.yaml")
     cfg = DeployConfig(
         joint_names=joint_names,
         motor_ids=np.asarray(motor_ids, dtype=np.int64),
         step_dt=float(d.get("step_dt", 0.02)),
         kp=sdk_kp[motor_ids],
-        kd=sdk_kd[motor_ids],
+        kd=kd_gains.kd_field.copy(),
+        kd_sim=kd_gains.kd_sim.copy(), kd_side=kd_gains.kd_side,
         default_joint_pos=default_pol,
         action_scale=_vec(act.get("scale", 0.25), n, "actions.scale"),
         action_offset=default_pol.copy() if offset is None else _vec(offset, n, "actions.offset"),
@@ -888,7 +909,10 @@ def load_deploy_yaml(path: Path, allow_loaded_stand_mismatch: bool = False) -> D
         observations=_obs_from_mapping(d.get("observations")),
         policy_path=None if d.get("policy") is None else (base / d["policy"]).resolve(),
         motion=_motion_from(d.get("motion"), base), fsm=_fsm_from(d.get("fsm")), default_pose_sdk=default_full,
-        hold_pose_sdk=hold_pose, source=str(path), meta={} if hold_check is None else {"hold_pose_check": hold_check},
+        hold_pose_sdk=hold_pose, source=str(path),
+        meta={**({} if hold_check is None else {"hold_pose_check": hold_check}),
+              "kd_contract": {"source": kd_gains.source, "kd_side": kd_gains.kd_side,
+                              "clamped": [dict(x) for x in kd_gains.diagnostics]}},
         stand_calibration=config_calibration(d.get("default_joint_pos"), base))
     clamp_deploy_motion_mode_gains(cfg)
     cfg.validate()

@@ -222,8 +222,8 @@ def sidecar_kd_fields(joint_names: Sequence[str], kd_sim: Any, *, profile: str |
 
 
 def parse_kd_block(d: Mapping[str, Any], joint_names: Sequence[str], *, legacy_key: str = "joint_damping",
-                   map_name: str | None = None, strict: bool = False) -> KdGains:
-    """Read the kd block of a sidecar.
+                   map_name: str | None = None, strict: bool = False, source_name: str = "sidecar") -> KdGains:
+    """Read the kd block of a sidecar or deploy.yaml.
 
     * With ``kd_field`` (0171+ exports): the field vector must be wire-legal (else :class:`WireKdError`, never
       clamped), ``kd_sim`` must equal its conversion under ``kd_side``, and ``joint_damping`` (if present) must
@@ -245,7 +245,7 @@ def parse_kd_block(d: Mapping[str, Any], joint_names: Sequence[str], *, legacy_k
         except KeyError:  # not every joint list is a motor-map list; output side never multiplies
             n = np.ones(n_j)
     if d.get("kd_field") is not None:
-        kf = check_wire_kd(_vec(d["kd_field"], n_j, "kd_field"), names, what="sidecar kd_field", gear_ratio=n)
+        kf = check_wire_kd(_vec(d["kd_field"], n_j, "kd_field"), names, what=f"{source_name} kd_field", gear_ratio=n)
         expect = kd_sim_from_kd_field(kf, n, side)
         clamped = {str(x.get("name")): dict(x) for x in (d.get("kd_field_clamped") or [])}
         diags: list[dict] = []
@@ -261,22 +261,22 @@ def parse_kd_block(d: Mapping[str, Any], joint_names: Sequence[str], *, legacy_k
                     continue
                 bad.append(f"{names[i]} kd_sim {ks[i]:g} != {expect[i]:g}")
             if bad:
-                raise ValueError(f"sidecar kd_sim disagrees with kd_field under kd_side={side!r}: {', '.join(bad)}")
+                raise ValueError(f"{source_name} kd_sim disagrees with kd_field under kd_side={side!r}: {', '.join(bad)}")
             if diags and strict:
-                raise WireKdError("sidecar kd_field was clamped below the trained plant damping (strict): "
+                raise WireKdError(f"{source_name} kd_field was clamped below the trained plant damping (strict): "
                                   + ", ".join(f"{x.get('name')} kd_sim {x.get('kd_sim')}" for x in diags))
         else:
             ks = expect
         if d.get(legacy_key) is not None:
             jd = _vec(d[legacy_key], n_j, legacy_key)
             if not np.allclose(jd, kf, rtol=_REL_TOL, atol=1e-9):
-                raise ValueError(f"sidecar {legacy_key} {jd.tolist()} != kd_field {kf.tolist()} "
+                raise ValueError(f"{source_name} {legacy_key} {jd.tolist()} != kd_field {kf.tolist()} "
                                  f"({legacy_key} must carry the wire value)")
         return KdGains(names, kf, ks, side, n, "explicit", tuple(diags))
     if d.get(legacy_key) is None:
-        raise ValueError(f"sidecar has neither kd_field nor {legacy_key}")
+        raise ValueError(f"{source_name} has neither kd_field nor {legacy_key}")
     return kd_gains_from_sim(names, d[legacy_key], side, gear_ratio=n, clamp=not strict,
-                             source="legacy_joint_damping")
+                             source=f"legacy_{legacy_key}")
 
 
 def plant_kd_from_wire(kd_wire: Any, gear_ratio: Any, kd_side: str | None = None, *,

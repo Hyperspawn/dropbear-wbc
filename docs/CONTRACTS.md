@@ -1214,11 +1214,14 @@ Two different damping numbers exist; only one may ever reach the wire (`source/d
   `kd_gear_ratio`, `kd_map`, `kd_field_max`, and `joint_damping = kd_field` (so pre-0171 loaders also send the field
   value). If the plant damping needs a field value above 5 (legacy plant knees 12 under `"output"`) the export clamps
   the field to 5 and lists the joint under `kd_field_clamped` with `plant_damping_ratio_on_wire` (5/12 = 0.42).
-- **Loader** (`load_sidecar` -> `parse_kd_block`): with `kd_field`, any value outside `[0, 5]` raises `WireKdError`
-  (never clamped); `kd_sim` must equal the `kd_side` conversion except for joints declared in `kd_field_clamped`;
-  `joint_damping` must equal `kd_field`. A legacy sidecar (only `joint_damping`) is read as plant damping `kd_sim`,
-  converted under its `kd_side` (default `"output"`), and a field value above 5 is clamped (pre-0171 / item 156
-  behaviour) with `meta["kd_contract"]["clamped"]` diagnostics, or rejected with `load_sidecar(..., strict_kd=True)`.
+- **Loader** (`load_sidecar` and `load_deploy_yaml` -> `parse_kd_block`): with `kd_field`, any value outside `[0, 5]`
+  raises `WireKdError` (never clamped); `kd_sim` must equal the `kd_side` conversion except for joints declared in
+  `kd_field_clamped`; `joint_damping` (sidecar) or SDK-slot-order `damping[motor_ids]` (`deploy.yaml`) must equal
+  `kd_field` when present. In `deploy.yaml`, Dropbear `kd_field` / `kd_sim` / `kd_gear_ratio` are in policy order
+  (matching `joint_names`) while Unitree `damping` stays in SDK slot order (22 values or scalar, sliced by
+  `motor_ids`). A legacy config (only `joint_damping` / `damping`) is read as plant damping `kd_sim`, converted
+  under its `kd_side` (default `"output"`), and a field value above 5 is clamped (pre-0171 / item 156 behaviour)
+  with `meta["kd_contract"]["clamped"]` diagnostics, or rejected with `strict_kd=True` (CLI: `policy_runner.py --strict-kd`).
   `DeployConfig.kd` is always `kd_field`; `DeployConfig.kd_sim` / `kd_side` are carried for sim2sim and diagnostics.
 - **Wire path**: `DeployConfig.validate()` refuses kd > 5; `DeployController` re-checks policy kd, `fsm.hold_kd` and
   `fsm.passive_kd` with `check_wire_kd` at construction, so no FSM state can emit IdealPD `kd_sim`. `check_wire_kd`

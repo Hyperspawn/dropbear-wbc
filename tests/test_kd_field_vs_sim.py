@@ -12,7 +12,8 @@ import pytest
 
 import sdk_test_paths  # noqa: F401
 import dropbear_wbc.sdk as sdk
-from dropbear_wbc.deploy.config import DeployConfig, hold_config, load_sidecar, motion_mode_field_kd
+import yaml
+from dropbear_wbc.deploy.config import DeployConfig, hold_config, load_deploy_yaml, load_sidecar, motion_mode_field_kd
 from dropbear_wbc.deploy.fsm import DeployController
 from dropbear_wbc.robots.hw_motor_specs import (HW_GAINS, HW_PROFILE_MAPS, JOINT_MOTOR_MAPS, JOINT_ROLES,
                                                 MOTION_MODE_LIMITS, joint_hw_params, kd_sim_from_field)
@@ -273,3 +274,116 @@ def test_newton_bridge_applies_kd_sim_from_wire_field(tmp_path, monkeypatch):
     np.testing.assert_allclose(held[-1], np.asarray(motors.DEFAULT_KD_MOTION_MODE) * n)
     d = dict(zip(NAMES, held[-1]))
     assert (d["LL_knee_actuator_joint"], d["LL_hip_joint"], d["LH_elbow_joint"]) == (150.0, 175.0, 18.0)
+
+
+# ------------------------------------------------------------------ deploy.yaml kd block (item 510)
+
+def _deploy_yaml(tmp_path: Path, **extra) -> Path:
+    p = tmp_path / 'deploy.yaml'
+    jnames = list(extra.pop('joint_names', NAMES))
+    doc = {
+        'joint_names': jnames,
+        'step_dt': 0.02,
+        'stiffness': list(motors.DEFAULT_KP),
+        'default_joint_pos': [float(motors.DEFAULT_POS[NAMES.index(j)]) for j in jnames],
+        'actions': {'JointPositionAction': {'scale': 0.25}},
+        'observations': {},
+    }
+    doc.update(extra)
+    p.write_text(yaml.safe_dump(doc, sort_keys=False), encoding='utf-8')
+    return p
+
+
+@pytest.mark.parametrize('side', ['output', 'motor'])
+def test_deploy_yaml_roundtrip_kd_block_full_and_subset(tmp_path, side):
+    # Full 22 joints (explicit kd_field + kd_sim + kd_side, no legacy damping)
+    kf = [joint_hw_params()[j]['kd'] for j in NAMES]
+    g = K.kd_gains_from_field(NAMES, kf, side)
+    blk = K.export_kd_block(g)
+    blk.pop('joint_damping')
+    cfg = load_deploy_yaml(_deploy_yaml(tmp_path, **blk))
+    np.testing.assert_array_equal(cfg.kd, kf)
+    np.testing.assert_allclose(cfg.kd_sim, g.kd_sim)
+    assert cfg.kd_side == side
+    assert cfg.meta['kd_contract'] == {'source': 'explicit', 'kd_side': side, 'clamped': []}
+    ctrl = DeployController(cfg)
+    assert ctrl.full_kd.max() <= 5.0
+
+    # Subset / permuted policy order: kd_field/kd_sim in policy order, Unitree damping in SDK slot order
+    sub = ['RL_knee_actuator_joint', 'LL_knee_actuator_joint', 'LH_elbow_joint', 'LL_hip_joint']
+    kf_sub = [joint_hw_params()[j]['kd'] for j in sub]
+    g_sub = K.kd_gains_from_field(sub, kf_sub, side)
+    sdk_damping = [0.0] * motors.NUM_MOTORS
+    for j, v in zip(sub, kf_sub):
+        sdk_damping[NAMES.index(j)] = v
+    blk_sub = K.export_kd_block(g_sub)
+    blk_sub.pop('joint_damping')
+    cfg_sub = load_deploy_yaml(_deploy_yaml(tmp_path, joint_names=sub, damping=sdk_damping, **blk_sub))
+    np.testing.assert_array_equal(cfg_sub.kd, kf_sub)
+    np.testing.assert_allclose(cfg_sub.kd_sim, g_sub.kd_sim)
+    assert cfg_sub.kd_side == side and cfg_sub.meta['kd_contract']['source'] == 'explicit'
+
+
+def test_deploy_yaml_legacy_damping_and_strict(tmp_path):
+    # Legacy damping with knees=12 -> clamped to 5, kd_sim=12 preserved, diagnostics populated
+    cfg = load_deploy_yaml(_deploy_yaml(tmp_path, damping=list(motors.DEFAULT_KD)))
+    assert cfg.kd[3] == 5.0 and cfg.kd_sim[3] == 12.0 and cfg.kd_side == 'output'
+    assert cfg.meta['kd_contract']['source'] == 'legacy_damping'
+    assert {x['name'] for x in cfg.meta['kd_contract']['clamped']} == {'LL_knee_actuator_joint', 'RL_knee_actuator_joint'}
+    with pytest.raises(K.WireKdError, match='LL_knee_actuator_joint=12'):
+        load_deploy_yaml(_deploy_yaml(tmp_path, damping=list(motors.DEFAULT_KD)), strict_kd=True)
+
+    # Omitted damping & omitted kd_field falls back to motors.DEFAULT_KD (same pre-0172 default)
+    cfg_def = load_deploy_yaml(_deploy_yaml(tmp_path))
+    assert cfg_def.kd[3] == 5.0 and cfg_def.kd_sim[3] == 12.0
+    assert cfg_def.meta['kd_contract']['source'] == 'legacy_damping'
+
+    # Legacy damping under kd_side='motor': plant damping field * N recovers wire kd_field <= 5 without clamping
+    m = HW_PROFILE_MAPS['hw_v1']
+    live = [joint_hw_params(m, kd_side='motor')[j]['kd_sim'] for j in NAMES]
+    cfg_m = load_deploy_yaml(_deploy_yaml(tmp_path, damping=live, kd_side='motor', kd_map=m), strict_kd=True)
+    np.testing.assert_allclose(cfg_m.kd, [joint_hw_params(m)[j]['kd'] for j in NAMES])
+    np.testing.assert_allclose(cfg_m.kd_sim, live)
+    assert cfg_m.meta['kd_contract']['clamped'] == []
+
+
+def test_deploy_yaml_explicit_kd_field_errors_and_scalar(tmp_path):
+    kf = list(motors.DEFAULT_KD_MOTION_MODE)
+    # Explicit kd_field > 5 is always rejected (even with strict_kd=False)
+    with pytest.raises(K.WireKdError, match='deploy.yaml kd_field'):
+        load_deploy_yaml(_deploy_yaml(tmp_path, kd_field=list(motors.DEFAULT_KD), kd_side='output'))
+    # Mismatched SDK-order damping vs kd_field is rejected
+    with pytest.raises(ValueError, match='damping must carry the wire value'):
+        load_deploy_yaml(_deploy_yaml(tmp_path, kd_field=kf, damping=list(motors.DEFAULT_KD), kd_side='output'))
+    # kd_sim disagrees with kd_side='motor'
+    with pytest.raises(ValueError, match='deploy.yaml kd_sim disagrees'):
+        load_deploy_yaml(_deploy_yaml(tmp_path, kd_field=kf, kd_sim=kf, kd_side='motor'))
+    # Exporter-declared kd_field_clamped passes non-strict, fails strict_kd=True
+    blk = K.sidecar_kd_fields(list(NAMES), list(motors.DEFAULT_KD), profile='legacy')
+    blk.pop('joint_damping')
+    cfg_c = load_deploy_yaml(_deploy_yaml(tmp_path, **blk))
+    assert cfg_c.kd[3] == 5.0 and cfg_c.kd_sim[3] == 12.0 and len(cfg_c.meta['kd_contract']['clamped']) == 2
+    with pytest.raises(K.WireKdError, match='strict'):
+        load_deploy_yaml(_deploy_yaml(tmp_path, **blk), strict_kd=True)
+    # Scalar kd_field expands cleanly to policy length
+    cfg_s = load_deploy_yaml(_deploy_yaml(tmp_path, kd_field=2.5, kd_side='output'), strict_kd=True)
+    np.testing.assert_array_equal(cfg_s.kd, np.full(len(NAMES), 2.5))
+
+
+@pytest.mark.parametrize('src', ['sidecar', 'deploy-yaml'])
+def test_policy_runner_strict_kd_flag(tmp_path, monkeypatch, src):
+    import tools.policy_runner as pr
+
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake(*a, **kw):
+        seen.update(kw)
+        raise Stop
+
+    monkeypatch.setattr(pr, 'load_sidecar' if src == 'sidecar' else 'load_deploy_yaml', fake)
+    with pytest.raises(Stop):
+        pr.build(pr.parse_args(['--mode', 'policy', f'--{src}', str(tmp_path / 'x'), '--strict-kd']))
+    assert seen == {'allow_loaded_stand_mismatch': False, 'strict_kd': True}
