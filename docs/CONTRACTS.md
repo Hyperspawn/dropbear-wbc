@@ -1151,3 +1151,43 @@ The motion-mode reply (`0x500 + ID`) carries p / v / t only, so the HAL adds a s
   slow-status group is absent (`motor_status_missing`) or effective `status_age_us` exceeds
   `fsm.motor_status_max_age_s` (default 155 ms, ~3 arm-bus laps).
 - Tests: `tests/test_slow_status.py`, `tests/test_motor_status_fsm.py`.
+
+### 6.8 HAL runtime liveness, LowCmd watchdog & cross-host tick freshness (items 200, 237, 262, 264, 278)
+
+The real HAL and C++/Orin runner enforce five runtime liveness contracts (`source/dropbear_wbc/sdk/hal_guard.py`,
+stdlib + numpy only, zero sim/pyzmq deps):
+
+- **Request-anchored motor reply aging & separate HAL loop-overrun monitor (item 200):**
+  - `MotorReplyAgeTracker` ages each motor's CAN reply against its **latest transmitted request**
+    (`last_req_tx_ns`), never against wall-clock `now_ns - last_reply_rx_ns`. If a motor answered its latest
+    request (`last_reply_rx_ns >= last_req_tx_ns`), its request-anchored age is `0 us` even if the host HAL
+    thread later stalls (e.g., an 18.9 ms scheduler pause produces 0 false motor faults instead of latching all
+    4 groups). A motor faults only on `consecutive_misses >= miss_trip_count` (default 3) or when unanswered
+    across `last_req_tx_ns - last_reply_rx_ns > stale_request_age_us` (default 15 ms).
+  - `HalLoopMonitor` tracks scheduler lateness separately (`period_us = 5000` at 200 Hz, `warn_overrun_factor = 1.5`,
+    `trip_overrun_factor = 3.0`, `consecutive_warn_trip = 3`), incrementing `overrun_count` and latching
+    `HAL_LOOP_OVERRUN` without misattributing host stalls to motor hardware.
+- **HAL-side `LowCmd` persistence watchdog (item 264):**
+  - `HalLowCmdWatchdog` guarantees that an active command (`kp > 0` / non-zero `tau_ff`) never persists if the
+    runner crashes, hangs, or closes its socket without damping. Starts in `WAITING_FIRST_CMD` emitting safe
+    MIT damping (`kp = 0`, `dq = 0`, `tau = 0`, `kd <= 5.0`); any non-finite field latches `ABORTED`; silence
+    beyond `timeout_ms` (default 60 ms = 3 policy periods) latches `TIMED_OUT` and immediately overrides outgoing
+    CAN commands to damping. Optional `require_tick_advance = True` rejects frozen-tick keepalive replay.
+- **Repeatable damping flush on abort/exit (item 278):**
+  - Neither the HAL nor the runner may rely on a single unconfirmed damping frame. `HalLowCmdWatchdog` holds
+    damping for at least `min_damping_hold_ms` (default 50 ms) before `clear_latch()` can re-enable command
+    acceptance. `RunnerDampingFlush` repeats `kp = 0` damping frames until `LowState` confirms
+    `mode == MotorMode.DISABLE` across all gated motors (after at least 1 frame sent) or `min_hold_ms` (50 ms)
+    elapses (capped by `max_wait_ms = 250 ms`).
+- **Depth-1 latest-wins transport & cross-host tick freshness (items 237, 262):**
+  - Both `LowState` and `LowCmd` channels must enforce **depth-1 (`ZMQ_CONFLATE`-equivalent) latest-wins**
+    semantics so reader stalls never drain stale backlogs (notes/202).
+  - `LowState.stamp_ns` is publisher `perf_counter_ns()` (same-host only). Across hosts, consumers must use
+    `CrossHostTickFreshness`, which estimates state age strictly from `LowState.tick` and the consumer's own
+    monotonic clock (`rx_ns`) using `tick_diff` / `TickUnwrapper`.
+  - **Tick reset policy (item 262):** the real HAL resets `LowState.tick = 0` at boot. At 200 Hz a `uint32` wraps
+    every 248.55 days (half-range `2**31` = 124.28 days; at 500 Hz, 99.42 / 49.71 days). `CrossHostTickFreshness`
+    crosses genuine `2**32` wraps cleanly (`wrap_count++`, 0 faults) and flags any drop into the boot-reset band
+    `[0, boot_reset_tick_max)` from outside the top wrap zone (`< 2**32 - 10_000`) as `HAL_REBOOT_DETECTED`,
+    closing the `> 2**31` uptime restart ambiguity.
+- Tests: `tests/test_hal_guard.py`.

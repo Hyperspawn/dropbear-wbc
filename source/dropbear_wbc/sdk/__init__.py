@@ -15,6 +15,12 @@ from .slow_status import (DEFAULT_CAN_LOAD_CEILING_PCT, InterleavePolicy, RmdErr
                           SlowStatusConfig, SlowStatusMode, SlowStatusScheduler, compute_bus_load)
 from .hal_timing import (BusTimingSpec, HalPhaseLockScheduler, HalTimingConfig, MultiBusHalScheduler,
                          build_bus_timing_specs, can_round_duration_us)
+from .hal_guard import (
+    CrossHostFreshnessConfig, CrossHostFreshnessResult, CrossHostFreshnessState, CrossHostTickFreshness,
+    DampingFlushStep, HalLoopMonitor, HalLoopMonitorConfig, HalLowCmdWatchdog, LoopTickStatus,
+    LowCmdWatchdogConfig, LowCmdWatchdogState, MIT_MAX_FIELD_KD, MotorReplyAgeConfig, MotorReplyAgeTracker,
+    RunnerDampingFlush, RunnerDampingFlushConfig, WatchdogDecision, make_damping_lowcmd,
+)
 
 __all__ = [
     "DEFAULT_KD", "DEFAULT_KP", "DEFAULT_POS", "EFFORT_LIMIT", "MOTOR_NAMES", "NECK_NAMES", "NUM_MOTORS", "NUM_NECK",
@@ -28,6 +34,10 @@ __all__ = [
     "DEFAULT_CAN_LOAD_CEILING_PCT", "SPLIT_ARM_BUS_MAP", "SlowStatusScheduler", "compute_bus_load",
     "BusTimingSpec", "HalPhaseLockScheduler", "HalTimingConfig", "MultiBusHalScheduler",
     "build_bus_timing_specs", "can_round_duration_us",
+    "CrossHostFreshnessConfig", "CrossHostFreshnessResult", "CrossHostFreshnessState", "CrossHostTickFreshness",
+    "DampingFlushStep", "HalLoopMonitor", "HalLoopMonitorConfig", "HalLowCmdWatchdog", "LoopTickStatus",
+    "LowCmdWatchdogConfig", "LowCmdWatchdogState", "MIT_MAX_FIELD_KD", "MotorReplyAgeConfig", "MotorReplyAgeTracker",
+    "RunnerDampingFlush", "RunnerDampingFlushConfig", "WatchdogDecision", "make_damping_lowcmd",
 ]
 
 _TRANSPORT_NAMES = frozenset({"LOWCMD", "LOWSTATE", "ChannelFactoryInitialize", "ChannelPublisher", "ChannelSubscriber",
