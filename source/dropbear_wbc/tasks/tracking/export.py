@@ -181,6 +181,10 @@ def export_tracking_policy(
     root_q = body_quat_wxyz(robot, link=True)[0:1, 0]
     rel_p = quat_apply_inverse(root_q, as_tensor(robot.data.body_link_pos_w)[0:1, a_idx] - as_tensor(robot.data.body_link_pos_w)[0:1, 0])[0]
     rel_q = quat_mul(quat_inv(root_q), body_quat_wxyz(robot, link=True)[0:1, a_idx])[0]
+    # CONTRACTS 6.9: live plant damping is kd_sim; the wire (joint_damping / kd_field) gets the motion-mode field value
+    from dropbear_wbc.sdk.kd_field import sidecar_kd_fields
+
+    kd_block = sidecar_kd_fields(motor_names, kd, profile=getattr(env.cfg, "actuator_profile", None))
     sidecar: dict[str, Any] = {
         # ---- dropbear-policy-sidecar-v1 (CONTRACTS 6.1; parsed by dropbear_wbc.deploy.config.load_sidecar) ----
         "schema": DEPLOY_SIDECAR_SCHEMA,
@@ -190,7 +194,8 @@ def export_tracking_policy(
         "joint_names": motor_names,
         "default_joint_pos": default,
         "joint_stiffness": kp,
-        "joint_damping": kd,
+        "joint_damping": kd_block["joint_damping"],
+        **{k: v for k, v in kd_block.items() if k != "joint_damping"},  # CONTRACTS 6.9
         "action_scale": scale_list,
         "action_offset": default,
         "action_clip": None,
@@ -262,7 +267,7 @@ def export_tracking_policy(
     meta = {
         "joint_names": motor_names,
         "joint_stiffness": kp,
-        "joint_damping": kd,
+        "joint_damping": kd_block["joint_damping"],
         "default_joint_pos": default,
         "action_scale": scale_list,
         "observation_names": env.observation_manager.active_terms["policy"],

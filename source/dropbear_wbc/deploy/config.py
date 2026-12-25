@@ -122,10 +122,12 @@ def motion_mode_field_kd(values: Any = None) -> np.ndarray:
 
     Legacy ``motors.DEFAULT_KD`` puts 12 on both knees (IdealPD plant damping), which the MIT
     12-bit kd field cannot carry; HAL reject mode then drops every LowCmd (notes/46 F1 / item 156).
+    ``values=None`` returns :data:`motors.DEFAULT_KD_MOTION_MODE` (CONTRACTS 6.9). Clipping is for legacy
+    callers; converting plant damping ``kd_sim`` to the wire is :func:`dropbear_wbc.sdk.kd_field.kd_gains_from_sim`.
     """
     from ..robots.hw_motor_specs import MOTION_MODE_LIMITS
 
-    arr = np.asarray(motors.DEFAULT_KD if values is None else values, dtype=float).reshape(-1)
+    arr = np.asarray(motors.DEFAULT_KD_MOTION_MODE if values is None else values, dtype=float).reshape(-1)
     return np.clip(arr, 0.0, MOTION_MODE_LIMITS["kd_max"])
 
 
@@ -348,6 +350,12 @@ class DeployConfig:
     source: str = ""
     meta: dict = field(default_factory=dict)
     stand_calibration: Path | None = None
+    kd_sim: np.ndarray | None = None
+    """Policy-order plant damping the policy was trained with (sidecar ``kd_sim``; CONTRACTS 6.9). ``kd`` is always the
+    motion-mode FIELD value sent on the wire; ``kd_sim`` is for sim2sim plants and diagnostics only. ``None`` = unknown
+    (YAML / built-in configs)."""
+    kd_side: str = "output"
+    """Sidecar ``kd_side`` (``"output"`` | ``"motor"``): how the firmware's field kd maps to joint-output damping."""
     """Calibration JSON named by the config's ``default_joint_pos: {"calibration": <path>}`` (resolved), i.e. the
     calibration of the default pose / action offset. ``None`` = the config names none (legacy pose, explicit list,
     ONNX metadata, ``hold`` mode). A loaded stand used as the hold target must carry this calibration's sha (the
@@ -395,6 +403,10 @@ class DeployConfig:
                 f"fsm.passive_kd/hold_kd must be <= motion-mode kd field {kd_max} "
                 f"(call clamp_deploy_motion_mode_gains); knee DEFAULT_KD=12 is not wire-legal"
             )
+        if self.kd_sim is not None and np.asarray(self.kd_sim).reshape(-1).shape[0] != len(self.joint_names):
+            raise ValueError(f"kd_sim: expected {len(self.joint_names)} values, got {np.asarray(self.kd_sim).shape}")
+        if self.kd_side not in ("output", "motor"):
+            raise ValueError(f"kd_side must be 'output' or 'motor', got {self.kd_side!r}")
         if np.any(np.asarray(self.fsm.hold_kp) > kp_max) or np.any(np.asarray(self.kp) > kp_max)                 or np.any(np.asarray(self.kd) > kd_max):
             raise ValueError(
                 f"policy/hold gains must be inside motion-mode limits {MOTION_MODE_LIMITS} "
@@ -884,10 +896,13 @@ def load_deploy_yaml(path: Path, allow_loaded_stand_mismatch: bool = False) -> D
 
 
 def load_sidecar(path: Path, onnx_metadata: dict[str, str] | None = None,
-                 allow_loaded_stand_mismatch: bool = False) -> DeployConfig:
+                 allow_loaded_stand_mismatch: bool = False, strict_kd: bool = False) -> DeployConfig:
     """Parse a ``dropbear-policy-sidecar-v1`` JSON (see module docstring and CONTRACTS 6.1).
 
     ``onnx_metadata`` (BeyondMimic ``attach_onnx_metadata`` keys) fills fields the sidecar omits.
+    kd (CONTRACTS 6.9): ``cfg.kd`` is the wire ``kd_field``; ``cfg.kd_sim`` the plant damping. An explicit ``kd_field``
+    above 5 is rejected; a legacy ``joint_damping`` above 5 is clamped with ``meta["kd_contract"]["clamped"]``
+    diagnostics, or rejected when ``strict_kd``.
     """
     path = Path(path)
     base = path.parent
@@ -915,6 +930,12 @@ def load_sidecar(path: Path, onnx_metadata: dict[str, str] | None = None,
                                 history_length=int(t.get("history_length", 1) or 1),
                                 params=dict(t.get("params") or {}), dim=t.get("dim")))
     offset = d.get("action_offset")
+    from ..sdk.kd_field import parse_kd_block
+
+    kd_src = {k: d[k] for k in ("kd_field", "kd_sim", "kd_side", "kd_gear_ratio", "kd_map", "kd_field_clamped") if k in d}
+    if get("joint_damping") is not None:
+        kd_src["joint_damping"] = get("joint_damping")
+    kd_gains = parse_kd_block(kd_src, joint_names, strict=strict_kd)
     onnx_in = d.get("onnx_inputs") or {}
     motion = dict(d.get("motion") or {})
     if "anchor_body_name" not in motion and meta.get("anchor_body_name"):
@@ -925,7 +946,8 @@ def load_sidecar(path: Path, onnx_metadata: dict[str, str] | None = None,
         motor_ids=np.asarray([motors.MOTOR_NAMES.index(j) for j in joint_names], dtype=np.int64),
         step_dt=float(d.get("step_dt", 0.02)),
         kp=_vec(get("joint_stiffness"), n, "joint_stiffness"),
-        kd=_vec(get("joint_damping"), n, "joint_damping"),
+        kd=kd_gains.kd_field.copy(),
+        kd_sim=kd_gains.kd_sim.copy(), kd_side=kd_gains.kd_side,
         default_joint_pos=default_pol,
         action_scale=_vec(get("action_scale"), n, "action_scale"),
         action_offset=default_pol.copy() if offset is None else _vec(offset, n, "action_offset"),
@@ -939,7 +961,9 @@ def load_sidecar(path: Path, onnx_metadata: dict[str, str] | None = None,
         motion=_motion_from(motion or None, base), fsm=_fsm_from(d.get("fsm")), default_pose_sdk=default_full,
         hold_pose_sdk=hold_pose, obs_dim=d.get("obs_dim"), source=str(path),
         meta={**{k: d[k] for k in ("task", "usd_sha256", "run_path") if k in d},
-              **({} if hold_check is None else {"hold_pose_check": hold_check})},
+              **({} if hold_check is None else {"hold_pose_check": hold_check}),
+              "kd_contract": {"source": kd_gains.source, "kd_side": kd_gains.kd_side,
+                              "clamped": [dict(x) for x in kd_gains.diagnostics]}},
         stand_calibration=config_calibration(get("default_joint_pos"), base))
     clamp_deploy_motion_mode_gains(cfg)
     cfg.validate()

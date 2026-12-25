@@ -593,7 +593,7 @@ class DropbearNewtonPlant:
         n_ramp = max(1, n // 2)
         q0 = self.initial_readout().motor_q.copy()
         kp = np.asarray(motors.DEFAULT_KP) * self.cfg.presettle_gain
-        kd = np.asarray(motors.DEFAULT_KD) * self.cfg.presettle_gain
+        kd = np.asarray(motors.DEFAULT_KD) * self.cfg.presettle_gain  # plant-side kd_sim (never on the wire)
         zeros, ones = np.zeros(motors.NUM_MOTORS), np.ones(motors.NUM_MOTORS, np.int32)
         pin = not self.cfg.fixed_base
         qs = int(self.model.joint_q_start.numpy()[self.root_joint])

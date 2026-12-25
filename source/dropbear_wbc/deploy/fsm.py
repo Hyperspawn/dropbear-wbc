@@ -126,6 +126,12 @@ class DeployController:
         self.full_kd = cfg.fsm.hold_kd.copy()
         self.full_kp[cfg.motor_ids] = cfg.kp
         self.full_kd[cfg.motor_ids] = cfg.kd
+        # CONTRACTS 6.9: every kd this FSM can put on the wire is a motion-mode FIELD value (never IdealPD kd_sim)
+        from ..sdk.kd_field import check_wire_kd
+
+        for what, vec in (("policy kd", self.full_kd), ("fsm.passive_kd", cfg.fsm.passive_kd),
+                          ("fsm.hold_kd", cfg.fsm.hold_kd)):
+            check_wire_kd(vec, motors.MOTOR_NAMES, what=what)
         self._pending: list[str] = []  # transitions since the last step() (request() + step), reported in order
         self._last_refusal: str | None = None
         self._imu_tick: int | None = None

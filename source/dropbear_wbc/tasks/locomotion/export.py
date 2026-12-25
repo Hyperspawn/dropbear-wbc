@@ -92,6 +92,10 @@ def export_velocity_policy(env, runner, out_dir: str | Path, *, task: str, check
     cmd_cfg = env.command_manager.get_term("base_velocity").cfg
     ranges = {k: [float(v) for v in getattr(cmd_cfg.ranges, k)] for k in ("lin_vel_x", "lin_vel_y", "ang_vel_z")}
     reset_term = env.event_manager.get_term_cfg("reset_robot").func
+    # CONTRACTS 6.9: live plant damping is kd_sim; the wire (joint_damping / kd_field) gets the motion-mode field value
+    from dropbear_wbc.sdk.kd_field import sidecar_kd_fields
+
+    kd_block = sidecar_kd_fields(motor_names, kd, profile=getattr(env.cfg, "actuator_profile", None))
     sidecar: dict[str, Any] = {
         "schema": DEPLOY_SIDECAR_SCHEMA,
         "policy_onnx": "policy.onnx",
@@ -100,7 +104,8 @@ def export_velocity_policy(env, runner, out_dir: str | Path, *, task: str, check
         "joint_names": motor_names,
         "default_joint_pos": default,
         "joint_stiffness": kp,
-        "joint_damping": kd,
+        "joint_damping": kd_block["joint_damping"],
+        **{k: v for k, v in kd_block.items() if k != "joint_damping"},  # CONTRACTS 6.9
         "action_scale": scale_list,
         "action_offset": default,
         "action_clip": None,
@@ -158,7 +163,7 @@ def export_velocity_policy(env, runner, out_dir: str | Path, *, task: str, check
     meta = {
         "joint_names": motor_names,
         "joint_stiffness": kp,
-        "joint_damping": kd,
+        "joint_damping": kd_block["joint_damping"],
         "default_joint_pos": default,
         "action_scale": scale_list,
         "observation_names": env.observation_manager.active_terms["policy"],

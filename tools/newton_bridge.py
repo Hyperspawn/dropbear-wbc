@@ -104,6 +104,12 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "must for policies trained with target interpolation (sidecar target_interp_steps x 5 ms, "
                          "e.g. 20 for hw_v1i; dropbear_wbc.sdk.target_ramp). 0 = zero-order hold")
     ap.add_argument("--damping-kd", type=float, default=None, help="damping-mode kd (default: legacy group kd)")
+    ap.add_argument("--kd-side", choices=("output", "motor"), default=None,
+                    help="how LowCmd field kd maps to plant damping (CONTRACTS 6.9): output = kd_field, motor = "
+                         "kd_field x gear ratio of the --motor-profile map; default: the profile's kd_side or output")
+    ap.add_argument("--kd-over-field", choices=("pass", "clamp", "reject"), default="pass",
+                    help="LowCmd kd above the motion-mode field max 5: pass = apply unchanged (pre-0171), clamp, or "
+                         "reject = drop the command like a HAL in kd_over_field=reject; counted in the summary")
     ap.add_argument("--no-wait-for-cmd", action="store_true")
     ap.add_argument("--wait-timeout-s", type=float, default=300.0)
     ap.add_argument("--lockstep-ticks", type=int, default=0)
@@ -316,6 +322,15 @@ def main(argv=None) -> int:
               f"tick {1e3 * tick_dt:.1f} ms | fixed_base={cfg.fixed_base}", flush=True)
 
         n = motors.NUM_MOTORS
+        # CONTRACTS 6.9: LowCmd carries motion-mode FIELD kd; the plant applies kd_sim = kd_field (x N if motor side)
+        from dropbear_wbc.robots.hw_motor_specs import HW_PROFILE_MAPS, HW_PROFILE_OPTIONS
+        from dropbear_wbc.sdk.kd_field import WireKdError, gear_ratios, normalize_kd_side, plant_kd_from_wire
+
+        kd_side = normalize_kd_side(args.kd_side or (HW_PROFILE_OPTIONS.get(args.motor_profile or "") or {}).get("kd_side"))
+        kd_gear = gear_ratios(motors.MOTOR_NAMES, HW_PROFILE_MAPS.get(args.motor_profile or ""))
+        kd_wire_stats = {"kd_side": kd_side, "over_field_policy": args.kd_over_field, "over_field_cmds": 0,
+                         "rejected_cmds": 0}
+        # damping-mode kd below is plant-side kd_sim (legacy group kd), not a wire value
         damping_kd = (np.full(n, args.damping_kd) if args.damping_kd is not None
                       else np.asarray(motors.DEFAULT_KD, float))
         cur = {"q": np.zeros(n), "dq": np.zeros(n), "tau": np.zeros(n), "kp": np.zeros(n), "kd": damping_kd.copy(),
@@ -403,8 +418,18 @@ def main(argv=None) -> int:
                 last_cmd_wall = time.perf_counter()
                 return
             m = cmd.motor
+            try:
+                kd_plant, n_over = plant_kd_from_wire(m.kd.astype(float), kd_gear, kd_side,
+                                                      over_field=args.kd_over_field)
+            except WireKdError:
+                kd_wire_stats["over_field_cmds"] += 1
+                kd_wire_stats["rejected_cmds"] += 1
+                last_cmd_tick = cmd.tick
+                last_cmd_wall = time.perf_counter()
+                return
+            kd_wire_stats["over_field_cmds"] += int(n_over > 0)
             cur.update(q=m.q.astype(float), dq=m.dq.astype(float), tau=m.tau.astype(float), kp=m.kp.astype(float),
-                       kd=m.kd.astype(float), mode=(m.mode != MotorMode.DISABLE).astype(np.int32))
+                       kd=kd_plant, mode=(m.mode != MotorMode.DISABLE).astype(np.int32))
             q_now = ramp.on_command(cur["q"], snap=damping)  # cur["q"] = the commanded target, q_now = applied
             plant.set_motor_command(q_now, cur["dq"], cur["tau"], cur["kp"], cur["kd"], cur["mode"])
             if cmd.neck is not None:
@@ -540,7 +565,7 @@ def main(argv=None) -> int:
                          "subscriber": sub.stats},
             "publisher": pub.stats, "watchdog_events": watchdog_events, "lockstep_timeouts": lockstep_timeouts,
             "lockstep_timeout_ticks": lockstep_timeout_ticks, "lockstep_state_resends": lockstep_state_resends,
-            "lockstep_read_overruns": lockstep_read_overruns[:50],
+            "lockstep_read_overruns": lockstep_read_overruns[:50], "lowcmd_kd": kd_wire_stats,
             "final": {"root_pos_w": r.root_pos_w.tolist(), "root_quat_wxyz": r.root_quat_wxyz.tolist(),
                       "damping": damping, "finite": bool(plant.is_finite()),
                       "max_closure_residual_m": float(plant.closure_residuals_m().max())},

@@ -168,7 +168,21 @@ VELOCITY_LIMIT: tuple[float, ...] = tuple(per_motor("velocity_limit"))
 DEFAULT_KP: tuple[float, ...] = tuple(per_motor("stiffness"))
 """Per-motor default stiffness [N*m/rad], slot order."""
 DEFAULT_KD: tuple[float, ...] = tuple(per_motor("damping"))
-"""Per-motor default damping [N*m*s/rad], slot order."""
+"""Per-motor IdealPD / legacy plant damping [N*m*s/rad], slot order (CONTRACTS 6.9, item 199).
+
+This is the damping of the legacy Isaac ``DROPBEAR_CFG`` plant (hips 5, knees 12, ankles 4, arms 2) as the training
+and sim2sim plants apply it at the joint output (``kd_sim``). It is NOT a motion-mode wire value: the MIT kd field
+carries 0..:data:`MOTION_MODE_KD_MAX` and the knees' 12 is refused by the HAL (notes/46 F1, item 156). Deploy, HAL,
+teleop and LowCmd code must use :data:`DEFAULT_KD_MOTION_MODE`, ``deploy.config.motion_mode_field_kd()`` or the
+per-joint field gains ``robots.hw_motor_specs.HW_GAINS`` / ``joint_hw_params()[j]["kd"]``; conversion between the
+two domains is :mod:`dropbear_wbc.sdk.kd_field`."""
+MOTION_MODE_KD_MAX: float = 5.0
+"""Largest kd the RMD/CEM MIT motion-mode field carries (PROTO_V39 p89-90 / CEM V4.4); equals
+``robots.hw_motor_specs.MOTION_MODE_LIMITS["kd_max"]`` and ``sdk.hal_guard.MIT_MAX_FIELD_KD``."""
+DEFAULT_KD_MOTION_MODE: tuple[float, ...] = tuple(min(max(kd, 0.0), MOTION_MODE_KD_MAX) for kd in DEFAULT_KD)
+"""Wire-legal default kd [N*m*s/rad], slot order: :data:`DEFAULT_KD` clipped to the motion-mode field (knees 12 -> 5).
+Identical to ``deploy.config.motion_mode_field_kd()`` and never above the joint's ``HW_GAINS`` field kd. Use this
+(not :data:`DEFAULT_KD`) for any default that ends up in ``LowCmd.motor.kd``."""
 ARMATURE: tuple[float, ...] = tuple(per_motor("armature"))
 """Per-motor armature [kg*m^2], slot order."""
 DEFAULT_POS: tuple[float, ...] = tuple(LEGACY_INIT_POS[name] for name in MOTOR_NAMES)

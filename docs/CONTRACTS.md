@@ -1191,3 +1191,40 @@ stdlib + numpy only, zero sim/pyzmq deps):
     `[0, boot_reset_tick_max)` from outside the top wrap zone (`< 2**32 - 10_000`) as `HAL_REBOOT_DETECTED`,
     closing the `> 2**31` uptime restart ambiguity.
 - Tests: `tests/test_hal_guard.py`.
+
+### 6.9 Motion-mode field kd vs IdealPD plant kd: `kd_field` / `kd_sim` / `kd_side` (items 196, 199)
+
+Two different damping numbers exist; only one may ever reach the wire (`source/dropbear_wbc/sdk/kd_field.py`, numpy only):
+
+| name | meaning | where it lives | bound |
+|---|---|---|---|
+| `kd_field` | value of the MIT motion-mode kd field in `LowCmd.motor.kd` (HAL, ESP32, motor firmware) | `HW_GAINS` / `joint_hw_params()[j]["kd"]`, `motors.DEFAULT_KD_MOTION_MODE`, `motion_mode_field_kd()`, `DeployConfig.kd` | `0 <= kd_field <= KD_FIELD_MAX = 5.0` (= `MOTION_MODE_LIMITS["kd_max"]` = `MIT_MAX_FIELD_KD` = `motors.MOTION_MODE_KD_MAX`) |
+| `kd_sim` | damping a sim plant applies at the joint output (Isaac IdealPD / DatasheetMotor `damping`, Newton plant) | `motors.DEFAULT_KD` (legacy plant: hips 5, knees 12, ankles 4, arms 2), `joint_hw_params()[j]["kd_sim"]`, sidecar `kd_sim`, `DeployConfig.kd_sim` | none (plant parameter) |
+
+- **Conversion** (`kd_side`, notes/13 T5, item 60): `"output"` (default, `DEFAULT_KD_SIDE`): `kd_sim = kd_field`;
+  `"motor"`: `kd_sim = kd_field * gear_ratio` (`kd_sim_from_kd_field` / `kd_field_from_kd_sim`, gear ratios from the
+  motor map, `gear_ratios()`). Under `"motor"` the hw_v1 map gives knee 5 -> 150, hip pitch (X10-S2 1:35) 5 -> 175,
+  hip roll (X10 1:7) 5 -> 35, arms (X8 Pro 1:9) 2 -> 18.
+- **`motors.DEFAULT_KD` is plant damping, not a wire value** (item 199). Wire defaults use `motors.DEFAULT_KD_MOTION_MODE`
+  (`DEFAULT_KD` clipped to 5: knees 12 -> 5; identical to `deploy.config.motion_mode_field_kd()`, never above the
+  joint's `HW_GAINS` field kd). Plant-side users (`newton_sim/plant.py` presettle, `tools/newton_bridge.py`
+  damping mode, probe tools) may keep `DEFAULT_KD`.
+- **Sidecar kd block** (`kd_contract = "dropbear-kd-field-v1"`, written by `tasks/{tracking,locomotion}/export*.py` through
+  `sidecar_kd_fields`): `kd_side`, `kd_field` (per joint, policy order), `kd_sim` (the live plant damping),
+  `kd_gear_ratio`, `kd_map`, `kd_field_max`, and `joint_damping = kd_field` (so pre-0171 loaders also send the field
+  value). If the plant damping needs a field value above 5 (legacy plant knees 12 under `"output"`) the export clamps
+  the field to 5 and lists the joint under `kd_field_clamped` with `plant_damping_ratio_on_wire` (5/12 = 0.42).
+- **Loader** (`load_sidecar` -> `parse_kd_block`): with `kd_field`, any value outside `[0, 5]` raises `WireKdError`
+  (never clamped); `kd_sim` must equal the `kd_side` conversion except for joints declared in `kd_field_clamped`;
+  `joint_damping` must equal `kd_field`. A legacy sidecar (only `joint_damping`) is read as plant damping `kd_sim`,
+  converted under its `kd_side` (default `"output"`), and a field value above 5 is clamped (pre-0171 / item 156
+  behaviour) with `meta["kd_contract"]["clamped"]` diagnostics, or rejected with `load_sidecar(..., strict_kd=True)`.
+  `DeployConfig.kd` is always `kd_field`; `DeployConfig.kd_sim` / `kd_side` are carried for sim2sim and diagnostics.
+- **Wire path**: `DeployConfig.validate()` refuses kd > 5; `DeployController` re-checks policy kd, `fsm.hold_kd` and
+  `fsm.passive_kd` with `check_wire_kd` at construction, so no FSM state can emit IdealPD `kd_sim`. `check_wire_kd`
+  names each offending joint and flags values whose `/ N` would fit as un-converted motor-side `kd_sim`.
+- **Newton bridge** (sim robot side of `LowCmd`): `--kd-side {output,motor}` (default: the `--motor-profile`'s
+  `kd_side` or output) applies `plant_kd_from_wire`, i.e. `kd_sim` from the received field kd and the profile map's gear
+  ratios; `--kd-over-field {pass,clamp,reject}` (default `pass`, pre-0171) handles kd > 5 like the HAL
+  (`reject` drops the command). Counts are in the report under `lowcmd_kd`.
+- Tests: `tests/test_kd_field_vs_sim.py`.
