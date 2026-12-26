@@ -14,6 +14,12 @@ Per clip, per arm motor (shoulder pitch/roll/yaw, elbow, wrist roll), on the ser
                ``--lp-hz`` (6 Hz) zero-phase Gaussian low-pass of the reference (raw 50 Hz differences of a clip that
                reaches a joint stop in one frame give >1000 rad/s^2 and a 280 N*m elbow "demand").
                Arm dofs see no contact force in a tree, so no GRF model is needed for these motors.
+               Rotor inertia (item 207) is added per motor in MOTOR space: ``armature(--map motor) * qdd_motor`` with
+               qdd_motor from the same low-pass of the clip's motor trajectory. The plant's semantic-joint armature is
+               zeroed: ``dropbear_serial.xml`` carries the legacy ``surrogate_actuators`` (DROPBEAR_CFG) values, 0.36x
+               the hw value on every arm joint, and even the hw exports hold it at the standing J (the elbow four-bar
+               |G| runs 3.7-5.5), so neither is the motor's reflected inertia along a clip. The result records the
+               per-motor armature under ``rotor_inertia``.
 
 Both bases run with every MuJoCo constraint disabled (``SCREEN_DISABLE``): the serial MJCF's geoms cannot collide
 (conaffinity 0), but its hinge ranges are limit constraints, and ``mj_inverse`` on a reference pose outside a range adds
@@ -271,6 +277,12 @@ class ArmDutyPlant:
         else:
             self.m = mujoco.MjModel.from_xml_path(xml_path)
         self.m.opt.disableflags |= int(getattr(mujoco.mjtDisableBit, SCREEN_DISABLE))
+        # item 207: rigid-body plant only. Rotor inertia enters per motor in motor space (screen_torques
+        # ``rotor_armature``), never as the MJCF's semantic-joint armature (legacy surrogate values in
+        # dropbear_serial.xml, stand-J values in the hw exports). Kept for audits as ``plant_armature``.
+        self.xml_path = xml_path
+        self.plant_armature = self.m.dof_armature.copy()
+        self.m.dof_armature[:] = 0.0
         self.d = mujoco.MjData(self.m)
         self.sm = SemanticMap(json.loads(Path(calib or REPO / "data/calibration/dropbear_semantic_calibration.json")
                                          .read_text(encoding="utf-8")))
@@ -360,8 +372,13 @@ class ArmDutyPlant:
         if root_w_local is not None:
             d.qvel[3:6] = root_w_local
 
-    def screen_torques(self, clip: dict, dynamic: bool = True, lp_hz: float | None = DEFAULT_LP_HZ) -> dict:
-        """(T, n_arm) motor torques: static gravity and (optionally) dynamic inverse dynamics."""
+    def screen_torques(self, clip: dict, dynamic: bool = True, lp_hz: float | None = DEFAULT_LP_HZ,
+                       rotor_armature: np.ndarray | None = None) -> dict:
+        """(T, n_arm) motor torques: static gravity and (optionally) dynamic inverse dynamics.
+
+        ``rotor_armature`` (n_arm,) [kg*m^2]: reflected rotor inertia of each arm motor (``MotorModel.armature``,
+        rotor x ratio^2); the dynamic basis adds ``rotor_armature * qdd_motor`` (item 207). None = rigid body only
+        (the plant carries no armature). Returned as ``dynamic_rotor`` when given."""
         mj, m, d = self.mj, self.m, self.d
         names = clip["motor_names"]
         if names != self.motor_names:
@@ -387,6 +404,15 @@ class ArmDutyPlant:
         w_world = gaussian_lp(w_world, dt, lp_hz)
         a_ang = np.gradient(w_world, dt, axis=0) if T > 2 else np.zeros((T, 3))
         arm_d = self.sem_dadr  # all semantic dofs; the motor map picks the arm part
+        tau_r = None
+        if dynamic and rotor_armature is not None:
+            ra = np.asarray(rotor_armature, dtype=float)
+            if ra.shape != (len(self.arm_motors),) or not np.all(np.isfinite(ra)) or np.any(ra < 0.0):
+                raise ValueError(f"rotor_armature must be {len(self.arm_motors)} finite values >= 0, got {ra!r}")
+            qm_arm = gaussian_lp(qm_all[:, self.arm_motors], dt, lp_hz)
+            qd_m = np.gradient(qm_arm, dt, axis=0) if T > 2 else np.zeros_like(qm_arm)
+            qdd_m = np.gradient(gaussian_lp(qd_m, dt, lp_hz), dt, axis=0) if T > 2 else np.zeros_like(qm_arm)
+            tau_r = qdd_m * ra
         tau_s = np.zeros((T, len(self.arm_motors)))
         tau_d = np.zeros_like(tau_s)
         J = None
@@ -419,6 +445,9 @@ class ArmDutyPlant:
                "limit_violation_max_deg": {self.sem_names[s]: float(np.degrees(ex[:, k].max()))
                                            for k, s in enumerate(self.limit_sem) if (ex[:, k] > 0).any()}}
         if dynamic:
+            if tau_r is not None:
+                tau_d = tau_d + tau_r
+                out["dynamic_rotor"] = tau_r
             out["dynamic"] = tau_d
         return out
 
@@ -461,11 +490,12 @@ def screen(paths: list[Path], map_name: str = "user_2026_09_25", window_s: float
     models = [MOTOR_MODELS[mmap[n]] for n in arm]
     rated = np.array([mm.rated_torque for mm in models])
     peak = np.array([mm.peak_torque for mm in models])
+    rotor = np.array([mm.armature for mm in models])  # reflected rotor inertia, motor space (item 207)
     clips, errors = [], []
     for p in paths:
         try:
             c = load_clip(p)
-            t = plant.screen_torques(c, dynamic=dynamic, lp_hz=lp_hz)
+            t = plant.screen_torques(c, dynamic=dynamic, lp_hz=lp_hz, rotor_armature=rotor if dynamic else None)
         except (OSError, KeyError, ValueError) as e:
             errors.append({"clip": str(p), "error": str(e)})
             continue
@@ -513,6 +543,9 @@ def screen(paths: list[Path], map_name: str = "user_2026_09_25", window_s: float
     res = {"schema": "dropbear-motion-duty-screen-v2", "map": map_name, "window_s": window_s, "lp_hz": lp_hz,
            "basis": "dynamic" if dynamic else "static", "payload_kg": pkg, "ambient_C": float(ambient_C),
            "thresh": thresh, "thermal": thermal, "clips": clips, "errors": errors}
+    if dynamic:  # item 207: where the dynamic basis takes rotor inertia from
+        res["rotor_inertia"] = {"basis": "motor_space", "armature_kgm2": {n: float(a) for n, a in zip(arm, rotor)},
+                                "plant_armature": "zeroed (dropbear_serial.xml legacy surrogate values not used)"}
     if pkg > 0.0:  # extra keys only with a payload: payload-0 output stays byte-identical to before item 426
         res["payload"] = {"kg_per_hand": pkg, "dist_m": plant.payload_dist_m, "points_body": plant.payload_points,
                           "note": "point mass per hand on top of the CAD 0.65 kg wrist servo bank; static = its "
