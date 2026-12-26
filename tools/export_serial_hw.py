@@ -16,6 +16,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "source"))
 
+from dropbear_wbc.kinematics import pose_limits as pl  # noqa: E402
 from dropbear_wbc.kinematics import serial_hw_actuators as sh  # noqa: E402
 from dropbear_wbc.kinematics import serial_provenance as sp  # noqa: E402
 from dropbear_wbc.robots.hw_motor_specs import HW_PROFILE_MAPS  # noqa: E402
@@ -30,6 +31,8 @@ def main(argv=None) -> int:
     ap.add_argument("--map", default="user_2026_09_25", choices=sorted(PROFILE_FOR_MAP))
     ap.add_argument("--out", type=Path, default=REPO / "data/robot")
     ap.add_argument("--no-urdf", action="store_true")
+    ap.add_argument("--pose-limits", action="store_true",
+                    help="also write dropbear_serial_<profile>_pose_limits.json (closed-loop 1D/2D J(q) LUTs)")
     a = ap.parse_args(argv)
     prof = PROFILE_FOR_MAP[a.map]
     si = sh.semantic_index()
@@ -44,6 +47,8 @@ def main(argv=None) -> int:
                       "armature = sum J^2 rotor N^2; kp/kd = sum J^2 HW_GAINS",
             "joints": sur, "legacy": sh.legacy_surrogates(jac, si)}
     (a.out / f"dropbear_serial_{prof}.json").write_text(json.dumps(meta, indent=1))
+    if a.pose_limits:
+        (a.out / f"dropbear_serial_{prof}_pose_limits.json").write_text(json.dumps(pl.export_pose_limits(a.map), indent=1))
     if not a.no_urdf:
         import mujoco
         model = mujoco.MjModel.from_xml_path(str(sh.SERIAL_XML))
