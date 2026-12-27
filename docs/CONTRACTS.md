@@ -1236,6 +1236,10 @@ Two different damping numbers exist; only one may ever reach the wire (`source/d
   (item 515, like the HAL, which stores `cmd_rx_ns` only for accepted commands), so a client that sends only
   rejected commands falls into damping after `--watchdog-ms`. `pass` (apply unchanged, pre-0171) and `clamp`
   (clip to 5) remain explicit opt-ins.
+  Item 518: like the HAL `on_lowcmd`, the bridge also rejects a LowCmd whole on a wrong-size or non-finite
+  q/dq/tau/kp/kd, kp < 0, kd < 0 or kp > 500 (motion-mode field max), before the arm gate; counted under
+  `lowcmd_kd.invalid_cmds` / `invalid_reasons` (also in `rejected_cmds`), no watchdog feed. `pass` skips only the
+  kp > 500 check; non-finite or negative values never reach the plant in any mode.
 - **Newton bridge damping mode** (before the first LowCmd with `--no-wait-for-cmd`, comm watchdog, disarmed arm record;
   item 509, 0176): the plant gets the HAL's damping field kd, `motors.DEFAULT_KD_MOTION_MODE` (= `min(DEFAULT_KD, 5)`,
   the prototype HAL slot `kd_damp`: hips 5, knees 5, ankles 4, arms 2), converted to plant damping by `kd_side`

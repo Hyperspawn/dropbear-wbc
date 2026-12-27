@@ -17,6 +17,9 @@ Safety/time semantics (mirroring a Unitree robot):
     * LowCmd kd above the motion-mode field max 5 is rejected (dropped, counted) by default, like the HAL
       (``--kd-over-field pass|clamp`` opt in to the older handling; ``--legacy-kd-defaults`` restores both
       pre-0176 defaults). A rejected LowCmd does not feed the watchdog (item 515, as in the HAL).
+    * Like the HAL ``on_lowcmd``, a LowCmd with a wrong-size or non-finite q/dq/tau/kp/kd, kp < 0, kd < 0 or
+      kp above the motion-mode field max 500 is rejected whole (dropped, counted per reason, no watchdog feed),
+      checked before the arm gate (item 518). ``--kd-over-field pass`` skips only the kp > 500 range check.
     * ``--realtime`` throttles to wall-clock time when the simulation is faster;
       when it is slower the bridge runs as fast as it can and reports the
       real-time factor. ``--lockstep-ticks N`` instead blocks after every N-th
@@ -335,7 +338,7 @@ def main(argv=None) -> int:
 
         n = motors.NUM_MOTORS
         # CONTRACTS 6.9: LowCmd carries motion-mode FIELD kd; the plant applies kd_sim = kd_field (x N if motor side)
-        from dropbear_wbc.robots.hw_motor_specs import HW_PROFILE_MAPS, HW_PROFILE_OPTIONS
+        from dropbear_wbc.robots.hw_motor_specs import HW_PROFILE_MAPS, HW_PROFILE_OPTIONS, MOTION_MODE_LIMITS
         from dropbear_wbc.sdk.kd_field import WireKdError, gear_ratios, normalize_kd_side, plant_kd_from_wire
 
         kd_side = normalize_kd_side(args.kd_side or (HW_PROFILE_OPTIONS.get(args.motor_profile or "") or {}).get("kd_side"))
@@ -343,7 +346,27 @@ def main(argv=None) -> int:
         legacy_kd = bool(args.legacy_kd_defaults)
         kd_over_field = args.kd_over_field or ("pass" if legacy_kd else "reject")
         kd_wire_stats = {"kd_side": kd_side, "over_field_policy": kd_over_field, "over_field_cmds": 0,
-                         "rejected_cmds": 0, "legacy_kd_defaults": legacy_kd}
+                         "rejected_cmds": 0, "legacy_kd_defaults": legacy_kd, "invalid_cmds": 0, "invalid_reasons": {}}
+        kp_field_max = float(MOTION_MODE_LIMITS["kp_max"])
+
+        def lowcmd_invalid(m) -> str | None:
+            # Item 518: the HAL on_lowcmd (notes/46 hal.py:166-168) rejects a LowCmd whole on a wrong-size or
+            # non-finite q/dq/tau/kp/kd, kp < 0, kp > KP_MAX or kd < 0, before cmd_rx_ns is stored. Pass mode keeps
+            # the pre-0176 field-range leniency for kp only; non-finite / negative / wrong-size never reach the plant.
+            for key in ("q", "dq", "tau", "kp", "kd"):
+                a = np.asarray(getattr(m, key), float)
+                if a.shape != (n,):
+                    return f"{key} shape"
+                if not np.all(np.isfinite(a)):
+                    return f"{key} non-finite"
+            kp = np.asarray(m.kp, float)
+            if np.any(kp < 0.0):
+                return "kp < 0"
+            if kd_over_field != "pass" and np.any(kp > kp_field_max):
+                return "kp > field max"
+            if np.any(np.asarray(m.kd, float) < 0.0):
+                return "kd < 0"
+            return None
         # Item 509: damping mode mirrors the HAL, which damps with the field kd min(DEFAULT_KD, 5) (prototype HAL
         # slot kd_damp; notes/46), converted to plant damping by kd_side. Before 0176 it was motors.DEFAULT_KD
         # (plant-side, knees 12), which no HAL can send.
@@ -437,14 +460,17 @@ def main(argv=None) -> int:
         def apply(cmd: LowCmd) -> None:
             nonlocal damping, cmds_applied, last_cmd_tick, last_cmd_wall, cmds_ignored_disarmed
             now_ns = time.perf_counter_ns()
-            if sim_arm is not None and not sim_arm.follows_cmd(cmd.tick):
-                # item 451: a disarmed HAL does not follow LowCmd; the client is alive (no watchdog), plant stays damped.
-                # Item 481: neither does an armed one for a command computed before the arm (cmd.tick < follow_from)
-                cmds_ignored_disarmed += 1
-                last_cmd_tick = cmd.tick
-                last_cmd_wall = time.perf_counter()
-                return
             m = cmd.motor
+            why = lowcmd_invalid(m)
+            if why is not None:
+                kd_wire_stats["invalid_cmds"] += 1
+                kd_wire_stats["rejected_cmds"] += 1
+                reasons = kd_wire_stats["invalid_reasons"]
+                reasons[why] = reasons.get(why, 0) + 1
+                if kd_wire_stats["invalid_cmds"] <= 5:
+                    print(f"[bridge] LowCmd tick {cmd.tick} rejected ({why}; previous command kept, "
+                          f"{kd_wire_stats['invalid_cmds']} invalid so far)", flush=True)
+                return  # item 518: no watchdog feed, as in the HAL
             try:
                 kd_plant, n_over = plant_kd_from_wire(m.kd.astype(float), kd_gear, kd_side,
                                                       over_field=kd_over_field)
@@ -456,6 +482,13 @@ def main(argv=None) -> int:
                           f"kept, {kd_wire_stats['rejected_cmds']} so far): {exc}", flush=True)
                 # Item 515: like the HAL (on_lowcmd returns before cmd_rx_ns is stored), a rejected LowCmd does not
                 # feed the comm watchdog, so a stream of only rejected commands times out into damping.
+                return
+            if sim_arm is not None and not sim_arm.follows_cmd(cmd.tick):
+                # item 451: a disarmed HAL does not follow LowCmd; the client is alive (no watchdog), plant stays damped.
+                # Item 481: neither does an armed one for a command computed before the arm (cmd.tick < follow_from)
+                cmds_ignored_disarmed += 1
+                last_cmd_tick = cmd.tick
+                last_cmd_wall = time.perf_counter()
                 return
             kd_wire_stats["over_field_cmds"] += int(n_over > 0)
             cur.update(q=m.q.astype(float), dq=m.dq.astype(float), tau=m.tau.astype(float), kp=m.kp.astype(float),

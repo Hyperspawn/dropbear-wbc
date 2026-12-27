@@ -268,7 +268,7 @@ def test_newton_bridge_applies_kd_sim_from_wire_field(tmp_path, monkeypatch):
                                                              "--kd-over-field", "reject"], [], runner_duration=1.2)
     assert b["status"] == "executed", b.get("error")
     assert b["lowcmd_kd"] == {"kd_side": "motor", "over_field_policy": "reject", "over_field_cmds": 0, "rejected_cmds": 0,
-                                          "legacy_kd_defaults": False}
+                                          "legacy_kd_defaults": False, "invalid_cmds": 0, "invalid_reasons": {}}
     n = K.gear_ratios(NAMES, "user_2026_09_25")
     held = [kd for kp, kd in seen if kp.max() > 0]
     assert held, "no hold command reached the plant"
