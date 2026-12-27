@@ -16,7 +16,7 @@ Safety/time semantics (mirroring a Unitree robot):
       ``motors.DEFAULT_KD_MOTION_MODE`` converted to plant damping by ``--kd-side``; item 509).
     * LowCmd kd above the motion-mode field max 5 is rejected (dropped, counted) by default, like the HAL
       (``--kd-over-field pass|clamp`` opt in to the older handling; ``--legacy-kd-defaults`` restores both
-      pre-0176 defaults).
+      pre-0176 defaults). A rejected LowCmd does not feed the watchdog (item 515, as in the HAL).
     * ``--realtime`` throttles to wall-clock time when the simulation is faster;
       when it is slower the bridge runs as fast as it can and reports the
       real-time factor. ``--lockstep-ticks N`` instead blocks after every N-th
@@ -454,8 +454,8 @@ def main(argv=None) -> int:
                 if kd_wire_stats["rejected_cmds"] <= 5:
                     print(f"[bridge] LowCmd tick {cmd.tick} rejected (kd over field, policy reject; previous command "
                           f"kept, {kd_wire_stats['rejected_cmds']} so far): {exc}", flush=True)
-                last_cmd_tick = cmd.tick
-                last_cmd_wall = time.perf_counter()
+                # Item 515: like the HAL (on_lowcmd returns before cmd_rx_ns is stored), a rejected LowCmd does not
+                # feed the comm watchdog, so a stream of only rejected commands times out into damping.
                 return
             kd_wire_stats["over_field_cmds"] += int(n_over > 0)
             cur.update(q=m.q.astype(float), dq=m.dq.astype(float), tau=m.tau.astype(float), kp=m.kp.astype(float),

@@ -191,3 +191,22 @@ def test_damping_after_watchdog_uses_hal_kd(tmp_path, monkeypatch):
     kp, kd = applied[-1]
     assert kp.max() == 0.0
     np.testing.assert_array_equal(kd, hal_damping_plant_kd("output"))
+
+
+def test_rejected_stream_does_not_feed_watchdog(tmp_path, monkeypatch):
+    # Item 515: good (kp 40) -> 10 kd > 5 commands every 50 ms (0.5 s, > 150 ms watchdog) -> good (kp 50).
+    # The HAL stores cmd_rx_ns only for accepted commands, so the bridge must trip into damping mid-stream and
+    # recover on the next accepted command.
+    cmds = [(40.0, GOOD)] + [(60.0, OVER)] * 10 + [(50.0, GOOD)]
+    b, applied = run_bridge(tmp_path, monkeypatch, ["--watchdog-ms", "150"], cmds, duration=1.6)
+    assert b["status"] == "executed", b.get("error")
+    assert b["lowcmd_kd"]["rejected_cmds"] >= 1
+    assert not applied_for(applied, 60.0)
+    recovered = [e for e in b["watchdog_events"] if e.get("recovered_tick") is not None]
+    assert recovered, f"rejected stream kept the watchdog fed: {b['watchdog_events']}"
+    kps = [float(kp.max()) for kp, _ in applied]
+    i40 = max(i for i, k in enumerate(kps) if np.isclose(k, 40.0))
+    i50 = min(i for i, k in enumerate(kps) if np.isclose(k, 50.0))
+    damp = [i for i in range(i40 + 1, i50) if kps[i] == 0.0]
+    assert damp, "no damping command between the last accepted and the recovering LowCmd"
+    np.testing.assert_array_equal(applied[damp[0]][1], hal_damping_plant_kd("output"))
