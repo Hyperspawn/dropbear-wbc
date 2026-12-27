@@ -165,7 +165,7 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 
 - **Paused until the first command.** The bridge publishes tick-0 state at 50 Hz and does not step physics until a LowCmd arrives. The limit is `--wait-timeout-s`, default 300 s. `--no-wait-for-cmd` starts immediately in damping.
 - **Zero-order hold.** The last command is held and applied every physics step.
-- **Watchdog.** If no LowCmd arrives for more than `--watchdog-ms` (100 ms, wall clock), all motors switch to damping: `kp = 0`, `kd = --damping-kd` or the legacy group kd, `tau = 0`, `dq* = 0`. The next command recovers. Events are logged in the report. Every verify run shows exactly one event, when the runner exits (e.g. `verify_fixed_rt_summary.json`: t = 7.202 s, 102 ms silence).
+- **Watchdog.** If no LowCmd arrives for more than `--watchdog-ms` (100 ms, wall clock), all motors switch to damping: `kp = 0`, `kd = --damping-kd` (plant-side) or, since item 509 (0176), the HAL damping field kd `motors.DEFAULT_KD_MOTION_MODE` = `min(DEFAULT_KD, 5)` converted to plant damping by `--kd-side` (knees 5 under `output`; `--legacy-kd-defaults` restores the legacy group kd, knees 12), `tau = 0`, `dq* = 0`. A LowCmd whose kd is above the motion-mode field max 5 is dropped by default (`--kd-over-field reject`, like the HAL; `pass` / `clamp` opt in to the older handling) and counted in the report under `lowcmd_kd`. The next command recovers. Events are logged in the report. Every verify run shows exactly one event, when the runner exits (e.g. `verify_fixed_rt_summary.json`: t = 7.202 s, 102 ms silence).
 - **`mode = 0`** on a slot gives zero torque for that motor.
 - **Effort clipping** per motor (table 3.4). The neck uses its own PD at the commanded or initial targets.
 - **Runner exit.** The runner sends a damping LowCmd (`kp = 0`, `kd = passive_kd`) on exit, like Unitree's deploy `Passive`.
@@ -201,7 +201,8 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 | `--iterations`, `--ls-iterations` | 100, 50 | MuJoCo solver iterations |
 | `--collisions convex-hull\|box` | convex-hull | Collision geometry |
 | `--host`, `--cmd-port`, `--state-port` | 127.0.0.1, 5555, 5556 | Endpoints |
-| `--watchdog-ms`, `--damping-kd` | 100, legacy kd | Safety (section 4) |
+| `--watchdog-ms`, `--damping-kd` | 100, HAL damping field kd converted to plant (knees 5; legacy 12 with `--legacy-kd-defaults`) | Safety (section 4) |
+| `--kd-over-field`, `--legacy-kd-defaults` | reject, off | LowCmd kd > 5 dropped like the HAL (CONTRACTS 6.9); `--legacy-kd-defaults` restores the pre-0176 defaults |
 | `--no-wait-for-cmd`, `--wait-timeout-s` | off, 300 | Start-up behaviour |
 | `--no-sim-block`, `--sim-bodies a,b` | off, none | Privileged `sim` block contents |
 | `--trace PATH`, `--trace-every N`, `--report PATH`, `--status-every-s` | none, 5, none, 1.0 | Evidence: npz trace (q, dq, tau, q*, kp, kd, root pose, damping flag, cmd tick, and since 2026-09-24 the `--sim-bodies` poses as `body_names`/`body_pos_w`/`body_quat_wxyz`), JSON report |

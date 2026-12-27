@@ -1208,7 +1208,8 @@ Two different damping numbers exist; only one may ever reach the wire (`source/d
 - **`motors.DEFAULT_KD` is plant damping, not a wire value** (item 199). Wire defaults use `motors.DEFAULT_KD_MOTION_MODE`
   (`DEFAULT_KD` clipped to 5: knees 12 -> 5; identical to `deploy.config.motion_mode_field_kd()`, never above the
   joint's `HW_GAINS` field kd). Plant-side users (`newton_sim/plant.py` presettle, `tools/newton_bridge.py`
-  damping mode, probe tools) may keep `DEFAULT_KD`.
+  presettle, probe tools) may keep `DEFAULT_KD`; the bridge damping mode uses the HAL field value converted to plant
+  damping since item 509 (below).
 - **Sidecar kd block** (`kd_contract = "dropbear-kd-field-v1"`, written by `tasks/{tracking,locomotion}/export*.py` through
   `sidecar_kd_fields`): `kd_side`, `kd_field` (per joint, policy order), `kd_sim` (the live plant damping),
   `kd_gear_ratio`, `kd_map`, `kd_field_max`, and `joint_damping = kd_field` (so pre-0171 loaders also send the field
@@ -1228,6 +1229,17 @@ Two different damping numbers exist; only one may ever reach the wire (`source/d
   names each offending joint and flags values whose `/ N` would fit as un-converted motor-side `kd_sim`.
 - **Newton bridge** (sim robot side of `LowCmd`): `--kd-side {output,motor}` (default: the `--motor-profile`'s
   `kd_side` or output) applies `plant_kd_from_wire`, i.e. `kd_sim` from the received field kd and the profile map's gear
-  ratios; `--kd-over-field {pass,clamp,reject}` (default `pass`, pre-0171) handles kd > 5 like the HAL
-  (`reject` drops the command). Counts are in the report under `lowcmd_kd`.
+  ratios; `--kd-over-field {pass,clamp,reject}` handles kd > 5 like the HAL. Since item 509 (0176) the default is
+  `reject`, as in the prototype HAL (`kd_over_field="reject"`): a LowCmd with any kd outside `[0, 5]` (or non-finite)
+  is dropped whole, the previous command stays applied, the first 5 drops are logged, and the counts are in the report
+  under `lowcmd_kd` (`over_field_cmds`, `rejected_cmds`). `pass` (apply unchanged, pre-0171) and `clamp` (clip to 5)
+  remain explicit opt-ins.
+- **Newton bridge damping mode** (before the first LowCmd with `--no-wait-for-cmd`, comm watchdog, disarmed arm record;
+  item 509, 0176): the plant gets the HAL's damping field kd, `motors.DEFAULT_KD_MOTION_MODE` (= `min(DEFAULT_KD, 5)`,
+  the prototype HAL slot `kd_damp`: hips 5, knees 5, ankles 4, arms 2), converted to plant damping by `kd_side`
+  (`plant_kd_from_wire`). Before 0176 it was `motors.DEFAULT_KD` plant-side (knees 12), which no HAL sends. `--damping-kd X`
+  still overrides it with one plant-side value on every motor. `--legacy-kd-defaults` restores both pre-0176 defaults
+  (`--kd-over-field pass`, damping kd `DEFAULT_KD`) to reproduce old sim2sim baselines; an explicit `--kd-over-field` or
+  `--damping-kd` still wins. The report records the choice under `damping_kd` and `lowcmd_kd.legacy_kd_defaults`.
+  `newton_sim/plant.py` presettle keeps `DEFAULT_KD` (plant-side initialisation with the root pinned, not a HAL state).
 - Tests: `tests/test_kd_field_vs_sim.py`.

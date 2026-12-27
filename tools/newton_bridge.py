@@ -12,7 +12,11 @@ Safety/time semantics (mirroring a Unitree robot):
     * Until the first LowCmd arrives the simulation is paused and tick-0 state is
       published at 50 Hz (``--no-wait-for-cmd`` starts immediately in damping mode).
     * Watchdog: no LowCmd for more than ``--watchdog-ms`` (wall clock) switches all
-      motors to damping (``kp = 0``, ``kd = --damping-kd`` or the legacy group kd).
+      motors to damping (``kp = 0``, ``kd = --damping-kd`` or the HAL damping field kd
+      ``motors.DEFAULT_KD_MOTION_MODE`` converted to plant damping by ``--kd-side``; item 509).
+    * LowCmd kd above the motion-mode field max 5 is rejected (dropped, counted) by default, like the HAL
+      (``--kd-over-field pass|clamp`` opt in to the older handling; ``--legacy-kd-defaults`` restores both
+      pre-0176 defaults).
     * ``--realtime`` throttles to wall-clock time when the simulation is faster;
       when it is slower the bridge runs as fast as it can and reports the
       real-time factor. ``--lockstep-ticks N`` instead blocks after every N-th
@@ -103,13 +107,21 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="ramp each new position target linearly over this time instead of a step, as the motor side "
                          "must for policies trained with target interpolation (sidecar target_interp_steps x 5 ms, "
                          "e.g. 20 for hw_v1i; dropbear_wbc.sdk.target_ramp). 0 = zero-order hold")
-    ap.add_argument("--damping-kd", type=float, default=None, help="damping-mode kd (default: legacy group kd)")
+    ap.add_argument("--damping-kd", type=float, default=None,
+                    help="damping-mode kd, plant-side kd_sim applied to every motor (default: the HAL damping field "
+                         "kd motors.DEFAULT_KD_MOTION_MODE = min(DEFAULT_KD, 5) converted to plant damping by "
+                         "--kd-side / the profile's kd_side; with --legacy-kd-defaults: motors.DEFAULT_KD)")
     ap.add_argument("--kd-side", choices=("output", "motor"), default=None,
                     help="how LowCmd field kd maps to plant damping (CONTRACTS 6.9): output = kd_field, motor = "
                          "kd_field x gear ratio of the --motor-profile map; default: the profile's kd_side or output")
-    ap.add_argument("--kd-over-field", choices=("pass", "clamp", "reject"), default="pass",
-                    help="LowCmd kd above the motion-mode field max 5: pass = apply unchanged (pre-0171), clamp, or "
-                         "reject = drop the command like a HAL in kd_over_field=reject; counted in the summary")
+    ap.add_argument("--kd-over-field", choices=("pass", "clamp", "reject"), default=None,
+                    help="LowCmd kd above the motion-mode field max 5: reject (default since item 509) = drop the "
+                         "command like the HAL (kd_over_field=reject), clamp = clip to 5, pass = apply unchanged "
+                         "(pre-0171); counted in the summary")
+    ap.add_argument("--legacy-kd-defaults", action="store_true",
+                    help="item 509: reproduce the pre-0176 bridge defaults (--kd-over-field pass and damping-mode kd "
+                         "= motors.DEFAULT_KD plant-side, knees 12) for old sim2sim baselines; an explicit "
+                         "--kd-over-field / --damping-kd still wins")
     ap.add_argument("--no-wait-for-cmd", action="store_true")
     ap.add_argument("--wait-timeout-s", type=float, default=300.0)
     ap.add_argument("--lockstep-ticks", type=int, default=0)
@@ -328,11 +340,26 @@ def main(argv=None) -> int:
 
         kd_side = normalize_kd_side(args.kd_side or (HW_PROFILE_OPTIONS.get(args.motor_profile or "") or {}).get("kd_side"))
         kd_gear = gear_ratios(motors.MOTOR_NAMES, HW_PROFILE_MAPS.get(args.motor_profile or ""))
-        kd_wire_stats = {"kd_side": kd_side, "over_field_policy": args.kd_over_field, "over_field_cmds": 0,
-                         "rejected_cmds": 0}
-        # damping-mode kd below is plant-side kd_sim (legacy group kd), not a wire value
-        damping_kd = (np.full(n, args.damping_kd) if args.damping_kd is not None
-                      else np.asarray(motors.DEFAULT_KD, float))
+        legacy_kd = bool(args.legacy_kd_defaults)
+        kd_over_field = args.kd_over_field or ("pass" if legacy_kd else "reject")
+        kd_wire_stats = {"kd_side": kd_side, "over_field_policy": kd_over_field, "over_field_cmds": 0,
+                         "rejected_cmds": 0, "legacy_kd_defaults": legacy_kd}
+        # Item 509: damping mode mirrors the HAL, which damps with the field kd min(DEFAULT_KD, 5) (prototype HAL
+        # slot kd_damp; notes/46), converted to plant damping by kd_side. Before 0176 it was motors.DEFAULT_KD
+        # (plant-side, knees 12), which no HAL can send.
+        hal_damping_field_kd = np.asarray(motors.DEFAULT_KD_MOTION_MODE, float)
+        if args.damping_kd is not None:
+            damping_kd, damping_src = np.full(n, float(args.damping_kd)), "--damping-kd (plant-side)"
+        elif legacy_kd:
+            damping_kd, damping_src = np.asarray(motors.DEFAULT_KD, float), "legacy motors.DEFAULT_KD (plant-side)"
+        else:
+            damping_kd = plant_kd_from_wire(hal_damping_field_kd, kd_gear, kd_side, over_field="reject")[0]
+            damping_src = "HAL damping field kd motors.DEFAULT_KD_MOTION_MODE -> plant via kd_side"
+        damping_kd = np.asarray(damping_kd, float)
+        report["damping_kd"] = {"source": damping_src, "kd_side": kd_side, "plant_kd": damping_kd.tolist(),
+                                "hal_field_kd": hal_damping_field_kd.tolist()}
+        print(f"[bridge] kd: over-field policy {kd_over_field}; damping-mode plant kd from {damping_src} "
+              f"(knees {damping_kd[3]:g}/{damping_kd[9]:g})", flush=True)
         cur = {"q": np.zeros(n), "dq": np.zeros(n), "tau": np.zeros(n), "kp": np.zeros(n), "kd": damping_kd.copy(),
                "mode": np.ones(n, np.int32)}
         damping = True
@@ -420,10 +447,13 @@ def main(argv=None) -> int:
             m = cmd.motor
             try:
                 kd_plant, n_over = plant_kd_from_wire(m.kd.astype(float), kd_gear, kd_side,
-                                                      over_field=args.kd_over_field)
-            except WireKdError:
+                                                      over_field=kd_over_field)
+            except WireKdError as exc:
                 kd_wire_stats["over_field_cmds"] += 1
                 kd_wire_stats["rejected_cmds"] += 1
+                if kd_wire_stats["rejected_cmds"] <= 5:
+                    print(f"[bridge] LowCmd tick {cmd.tick} rejected (kd over field, policy reject; previous command "
+                          f"kept, {kd_wire_stats['rejected_cmds']} so far): {exc}", flush=True)
                 last_cmd_tick = cmd.tick
                 last_cmd_wall = time.perf_counter()
                 return
