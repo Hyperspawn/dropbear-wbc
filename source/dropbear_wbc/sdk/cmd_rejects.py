@@ -118,11 +118,13 @@ class CmdRejectDisplay:
         self.label = label
         self.stderr = stderr
         self.monitor = CmdRejectMonitor()
+        self.decode_drops = CmdDecodeDropsDisplay(label, stderr=stderr)
         self._lock = threading.Lock()
         self._n = 0
         self._t = 0.0
 
     def update(self, state: Any) -> int:
+        self.decode_drops.update(state)
         with self._lock:
             delta = self.monitor.update(state)
             if delta:
@@ -149,3 +151,62 @@ class CmdRejectDisplay:
         absent = "" if s["present"] else "; latest LowState did not report it"
         return (f"cmd_rejects: total {s['count']}, {s['observed']} new since connection "
                 f"(initial {s['initial']}, restarts {s['resets']}){reason}{absent}")
+
+
+class CmdDecodeDropsDisplay:
+    """Client display for the robot side's separate CRC and decode drop counters (item 520). Telemetry only."""
+
+    def __init__(self, label: str, stderr: bool = False) -> None:
+        self.label = label
+        self.stderr = stderr
+        self._lock = threading.Lock()
+        self._last = None
+        self._initial = None
+        self._observed = [0, 0]
+        self._present = False
+        self._resets = 0
+        self._n = 0
+        self._t = 0.0
+
+    def update(self, state: Any) -> int:
+        cur = getattr(state, "cmd_decode_drops", None)
+        with self._lock:
+            self._present = cur is not None
+            if cur is None:
+                return 0
+            now_counts = (int(cur.crc_errors), int(cur.decode_errors))
+            if self._last is None:
+                self._last = self._initial = now_counts
+                return 0
+            prev = self._last
+            self._last = now_counts
+            if now_counts[0] < prev[0] or now_counts[1] < prev[1]:
+                self._resets += 1
+                prev = (0, 0)
+            dc, dd = now_counts[0] - prev[0], now_counts[1] - prev[1]
+            self._observed[0] += dc
+            self._observed[1] += dd
+            if dc or dd:
+                now = time.perf_counter()
+                if self._n < 5 or now - self._t >= 1.0:
+                    print(f"[{self.label}] WARNING: robot side dropped {dc + dd} undecodable LowCmd frame(s) "
+                          f"(new: {dc} CRC, {dd} decode; total: {now_counts[0]} CRC, {now_counts[1]} decode)",
+                          file=sys.stderr if self.stderr else sys.stdout, flush=True)
+                    self._n += 1
+                    self._t = now
+            return dc + dd
+
+    def summary(self) -> dict[str, Any]:
+        with self._lock:
+            last, initial = self._last, self._initial
+            return {
+                "supported": last is not None,
+                "present": self._present,
+                "initial_crc_errors": initial[0] if initial is not None else None,
+                "initial_decode_errors": initial[1] if initial is not None else None,
+                "crc_errors": last[0] if last is not None else None,
+                "decode_errors": last[1] if last is not None else None,
+                "observed_crc_errors": self._observed[0],
+                "observed_decode_errors": self._observed[1],
+                "resets": self._resets,
+            }

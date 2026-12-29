@@ -642,6 +642,7 @@ def main(argv=None) -> int:
                                             else {})},
         })
         summary["cmd_rejects"] = reject_display.summary()
+        summary["cmd_decode_drops"] = reject_display.decode_drops.summary()
         if rec is not None and len(rec):
             arr = rec.arrays()
             if args.analysis_skip_s is not None:
@@ -694,6 +695,7 @@ def main(argv=None) -> int:
             except Exception:  # noqa: BLE001
                 pass
     summary["cmd_rejects"] = reject_display.summary()
+    summary["cmd_decode_drops"] = reject_display.decode_drops.summary()
     print(f"[teleop] {reject_display.text()}", flush=True)
     summary["stop"] = stop.to_dict() | {"cause": stop.cause or ("error" if "error" in summary else None)}
     if args.summary:

@@ -823,6 +823,45 @@ class CmdRejects:
         return struct.pack("<IBI", int(self.count), int(self.last_reason), int(self.last_cmd_tick))
 
 
+@dataclass(frozen=True)
+class CmdDecodeDrops:
+    """Robot-side LowCmd frames dropped before decoding (item 520).
+
+    Separate from CmdRejects, which counts decoded commands. Both counters are cumulative uint32 values and
+    saturate at 0xFFFFFFFF. Absent (None) means the producer does not report this telemetry.
+    CRC: <II crc_errors decode_errors> appended after cmd_rejects.
+    """
+
+    crc_errors: int = 0
+    decode_errors: int = 0
+
+    def validate(self) -> None:
+        for name in ("crc_errors", "decode_errors"):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, (int, np.integer)) or not 0 <= int(v) <= 0xFFFFFFFF:
+                raise ValueError(f"cmd_decode_drops.{name}: expected uint32, got {v!r}")
+
+    @classmethod
+    def from_subscriber(cls, sub: Any) -> "CmdDecodeDrops":
+        """Snapshot of a ChannelSubscriber (or any object with the same two counters)."""
+        return cls(min(int(sub.crc_errors), 0xFFFFFFFF), min(int(sub.decode_errors), 0xFFFFFFFF))
+
+    def to_wire(self) -> dict[str, int]:
+        return {"crc_errors": int(self.crc_errors), "decode_errors": int(self.decode_errors)}
+
+    @classmethod
+    def from_wire(cls, d: Any) -> "CmdDecodeDrops":
+        keys = ("crc_errors", "decode_errors")
+        if not isinstance(d, dict) or set(d) != set(keys):
+            raise ValueError(f"cmd_decode_drops: expected map with {', '.join(keys)}, got {d!r}")
+        c = cls(crc_errors=d["crc_errors"], decode_errors=d["decode_errors"])
+        c.validate()
+        return cls(int(c.crc_errors), int(c.decode_errors))
+
+    def _canonical(self) -> bytes:
+        return struct.pack("<II", int(self.crc_errors), int(self.decode_errors))
+
+
 @dataclass
 class SampleTimes:
     """Per-block host monotonic sample timestamps [ns] in ``LowState.sample_times`` (item 144, F6).
@@ -1031,6 +1070,7 @@ class LowState:
         crc: CRC32 filled by :meth:`to_bytes` and checked by :meth:`from_bytes`.
         cmd_rejects: optional rejected LowCmd telemetry (:class:`CmdRejects`, item 519);
             ``None`` = producer does not report it.
+        cmd_decode_drops: optional LowCmd CRC and decode drop counts (CmdDecodeDrops, item 520).
     """
 
     tick: int = 0
@@ -1043,6 +1083,7 @@ class LowState:
     sample_times: SampleTimes | None = None
     crc: int = 0
     cmd_rejects: CmdRejects | None = None
+    cmd_decode_drops: CmdDecodeDrops | None = None
 
     @property
     def motor_state(self) -> MotorStateBlock:
@@ -1065,6 +1106,8 @@ class LowState:
             self.sample_times.validate(NUM_MOTORS)
         if self.cmd_rejects is not None:
             self.cmd_rejects.validate()
+        if self.cmd_decode_drops is not None:
+            self.cmd_decode_drops.validate()
 
     def _canonical(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
                    neck_src: bool = True) -> bytes:
@@ -1080,6 +1123,8 @@ class LowState:
             parts.append(self.sample_times._canonical())
         if self.cmd_rejects is not None:  # item 519: appended last; messages without it keep their CRC bytes
             parts.append(self.cmd_rejects._canonical())
+        if self.cmd_decode_drops is not None:  # item 520: appended last
+            parts.append(self.cmd_decode_drops._canonical())
         return b"".join(parts)
 
     def compute_crc(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
@@ -1098,6 +1143,7 @@ class LowState:
             **({} if self.arm is None else {"arm": self.arm.to_wire()}),
             **({} if self.sample_times is None else {"sample_times": self.sample_times.to_wire()}),
             **({} if self.cmd_rejects is None else {"cmd_rejects": self.cmd_rejects.to_wire()}),
+            **({} if self.cmd_decode_drops is None else {"cmd_decode_drops": self.cmd_decode_drops.to_wire()}),
         }, use_bin_type=True)
 
     @classmethod
@@ -1118,7 +1164,9 @@ class LowState:
                   arm=None if d.get("arm") is None else ArmState.from_wire(d["arm"]),
                   sample_times=None if d.get("sample_times") is None else SampleTimes.from_wire(d["sample_times"], NUM_MOTORS),
                   crc=int(d["crc"]),
-                  cmd_rejects=None if d.get("cmd_rejects") is None else CmdRejects.from_wire(d["cmd_rejects"]))
+                  cmd_rejects=None if d.get("cmd_rejects") is None else CmdRejects.from_wire(d["cmd_rejects"]),
+                  cmd_decode_drops=None if d.get("cmd_decode_drops") is None
+                  else CmdDecodeDrops.from_wire(d["cmd_decode_drops"]))
         if verify_crc and msg.compute_crc(imu_health=imu_h, motor_health=mot_h, **src) != msg.crc:
             raise CrcError(
                 f"LowState CRC mismatch: got {msg.crc:#010x}, "

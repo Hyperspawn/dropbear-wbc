@@ -67,7 +67,7 @@ from dropbear_wbc.deploy.rt import WallSchedule, apply_rt  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
-from dropbear_wbc.sdk.cmd_rejects import CmdRejectMonitor, reason_name  # noqa: E402
+from dropbear_wbc.sdk.cmd_rejects import CmdDecodeDropsDisplay, CmdRejectMonitor, reason_name  # noqa: E402
 from dropbear_wbc.sdk.types import (  # noqa: E402
     MOTOR_AGE_UNKNOWN, LowCmd, LowState, MotorCmdBlock, MotorMode, TickStallWatch, TickUnwrapper,
 )
@@ -554,9 +554,11 @@ def main(argv=None) -> int:
     timing_rows = None
     reject_monitor = CmdRejectMonitor()  # item 519
     reject_warn = {"n": 0, "t": 0.0}
+    decode_drops = CmdDecodeDropsDisplay("runner")  # item 520
 
     def observe_rejects(state):
         """Telemetry only: warn about dropped LowCmds; never changes what the runner sends."""
+        decode_drops.update(state)
         delta = reject_monitor.update(state)
         if delta:
             now = time.perf_counter()
@@ -945,6 +947,7 @@ def main(argv=None) -> int:
                 summary["abort_damping_sent"] = False
     finally:
         summary["cmd_rejects"] = reject_monitor.summary()
+        summary["cmd_decode_drops"] = decode_drops.summary()
         summary["stop"] = stop.to_dict() | {"cause": stop.cause or ("error" if "error" in summary else None)}
         if logf is not None:
             logf.close()

@@ -38,7 +38,7 @@ from typing import Callable, Generic, TypeVar
 
 import zmq
 
-from .types import CrcError, LowCmd, LowState
+from .types import CmdDecodeDrops, CrcError, LowCmd, LowState
 
 LOWCMD = "rt/lowcmd"
 LOWSTATE = "rt/lowstate"
@@ -312,6 +312,10 @@ class ChannelSubscriber(Generic[M]):
         timeout_ms = -1.0 if timeout is None else timeout * 1e3
         payload = self._sub.recv_latest(timeout_ms=timeout_ms)
         return None if payload is None else self._decode(payload)
+
+    def decode_drops(self) -> CmdDecodeDrops:
+        """Counts for LowState.cmd_decode_drops (item 520). A robot-side HAL copies this into every LowState."""
+        return CmdDecodeDrops.from_subscriber(self)
 
     @property
     def stats(self) -> dict[str, int]:

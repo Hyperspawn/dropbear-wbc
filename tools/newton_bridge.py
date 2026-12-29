@@ -21,7 +21,9 @@ Safety/time semantics (mirroring a Unitree robot):
       kp above the motion-mode field max 500 is rejected whole (dropped, counted per reason, no watchdog feed),
       checked before the arm gate (item 518). ``--kd-over-field pass`` skips only the kp > 500 range check.
     * Every LowState carries ``cmd_rejects{count, last_reason, last_cmd_tick}`` (item 519), so a client sees dropped
-      commands before the watchdog trips. ``--no-cmd-rejects`` omits it (pre-519 wire bytes, for older clients).
+      commands before the watchdog trips. ``cmd_decode_drops{crc_errors, decode_errors}`` separately reports frames the
+      transport could not decode (item 520). ``--no-cmd-decode-drops`` omits only the latter (519-522 clients);
+      ``--no-cmd-rejects`` omits both (pre-519 wire bytes, for older clients).
     * ``--realtime`` throttles to wall-clock time when the simulation is faster;
       when it is slower the bridge runs as fast as it can and reports the
       real-time factor. ``--lockstep-ticks N`` instead blocks after every N-th
@@ -129,7 +131,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "= motors.DEFAULT_KD plant-side, knees 12) for old sim2sim baselines; an explicit "
                          "--kd-over-field / --damping-kd still wins")
     ap.add_argument("--no-cmd-rejects", action="store_true",
-                    help="item 519: omit LowState.cmd_rejects; publishes the pre-519 wire format for older clients")
+                    help="item 519: omit LowState.cmd_rejects and cmd_decode_drops; publishes the pre-519 wire format "
+                         "for older clients")
+    ap.add_argument("--no-cmd-decode-drops", action="store_true",
+                    help="item 520: omit only LowState.cmd_decode_drops; keeps cmd_rejects for 519-522 clients")
     ap.add_argument("--no-wait-for-cmd", action="store_true")
     ap.add_argument("--wait-timeout-s", type=float, default=300.0)
     ap.add_argument("--lockstep-ticks", type=int, default=0)
@@ -430,6 +435,8 @@ def main(argv=None) -> int:
                 st.arm = sim_arm.state()
             if not args.no_cmd_rejects:
                 st.cmd_rejects = reject_tracker.state()
+                if not args.no_cmd_decode_drops:
+                    st.cmd_decode_drops = sub.decode_drops()  # item 520
             return st
         from dropbear_wbc.sdk.target_ramp import TargetRamp
 

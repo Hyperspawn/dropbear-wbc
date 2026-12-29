@@ -848,6 +848,16 @@ needs these details to interoperate. They are additive; nothing above changes.
     in the subscriber's `decode_errors` / `crc_errors`. HAL: `HalLowCmdWatchdog.cmd_rejects` records every rejected
     command; the HAL sets `LowState.cmd_rejects` from it. A HAL with its own validation uses
     `dropbear_wbc.sdk.cmd_rejects.CmdRejectTracker`. This block is telemetry only.
+  - *Added for item 520:* optional top-level `cmd_decode_drops{crc_errors, decode_errors}` (`CmdDecodeDrops`).
+    Both are cumulative saturating uint32 counts of LowCmd frames that the robot side's `ChannelSubscriber._decode`
+    dropped: CRC mismatch, or other malformed frame. They are separate from `cmd_rejects` (decoded commands only).
+    Frames that conflation or the socket queue discarded before reading are not counted. Absent = not reported.
+    The Newton bridge publishes it by default; `--no-cmd-decode-drops` keeps `cmd_rejects` for 519-522 clients, and
+    `--no-cmd-rejects` omits both for pre-519 clients. A HAL using `ChannelSubscriber` publishes
+    `ChannelSubscriber.decode_drops()`. CRC: `<II cmd_decode_drops.crc_errors cmd_decode_drops.decode_errors>`
+    (8 bytes) appended after `cmd_rejects`. An older receiver drops frames carrying this block as CRC errors.
+    `tools/policy_runner.py`, `tools/teleop_arm.py` and `scripts/examples/dropbear_low_level_example.py` warn with the
+    same rate limit and write `summary.cmd_decode_drops`. Telemetry only; dropped frames do not feed the watchdog.
 - **CRC.** Unitree's `crc32_core` is applied to the canonical bytes (`<I tick`, `<q stamp_ns`, then every
   array in field order), read as little-endian uint32 words. Patch 0004 appends `<II imu.valid imu.age_us` after
   `imu.rpy`; item 85 appends motor `tau_valid` (uint8×N) then `age_us` (uint32×N) after the motor field arrays

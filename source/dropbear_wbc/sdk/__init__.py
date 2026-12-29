@@ -10,7 +10,7 @@ from .kd_field import (KD_CONTRACT, KD_FIELD_MAX, KD_SIDES, KdGains, WireKdError
                        export_kd_block, kd_field_from_kd_sim, kd_gains_from_field, kd_gains_from_sim,
                        kd_sim_from_kd_field, parse_kd_block, plant_kd_from_wire, sidecar_kd_fields)
 from .signals import STOP_SIGNALS, install_stop_handler
-from .types import (CmdRejectReason, CmdRejects, ArmState, IMU_AGE_UNKNOWN, MOTOR_FAULT_FAULTED, MOTOR_FAULT_OK, SAMPLE_TIME_UNKNOWN, SampleTimes, MOTOR_AGE_UNKNOWN, MOTION_MODE_KP500_RAIL_ERR_RAD, MOTION_MODE_TAU_RAIL_NM,
+from .types import (CmdDecodeDrops, CmdRejectReason, CmdRejects, ArmState, IMU_AGE_UNKNOWN, MOTOR_FAULT_FAULTED, MOTOR_FAULT_OK, SAMPLE_TIME_UNKNOWN, SampleTimes, MOTOR_AGE_UNKNOWN, MOTION_MODE_KP500_RAIL_ERR_RAD, MOTION_MODE_TAU_RAIL_NM,
                     TAU_SRC_DIRECT, TAU_SRC_IQ_KT, SCHEMA, CrcError, IMUState, LowCmd, LowState, MotorCmd, MotorCmdBlock, MotorMode, MotorState,
                     MotorStateBlock, SimState, TICK_MOD, TickUnwrapper, motion_mode_tau_valid, tau_est_with_iq_fallback,
                     tick_diff)

@@ -137,6 +137,7 @@ docstrings are authoritative.
 | (none) | `neck` block (6) or `null` | Neck lead-screw states (m, m/s). |
 | (none) | `sim` block or `null` | **Privileged, simulation only.** It holds `time_s`, `root_pos_w` (root link-frame origin), `root_quat_w`, `root_lin_vel_w` (root **CoM** velocity, Newton `body_qd` convention = Isaac Lab `root_lin_vel_w`), `root_ang_vel_w`, and optional `body_names` / `body_pos_w` / `body_quat_w` for bodies requested with `--sim-bodies`. Hardware never has it. `--no-sim-block` turns it off. |
 | (none) | `cmd_rejects{count, last_reason, last_cmd_tick}` | *Item 519.* Rejected LowCmd telemetry, CRC-covered; absent = producer does not report it. See CONTRACTS 6.1. |
+| (none) | `cmd_decode_drops{crc_errors, decode_errors}` | *Item 520.* Robot-side LowCmd frames dropped by CRC or decoding errors, CRC-covered; absent = not reported. See CONTRACTS 6.1. |
 
 ### 3.4 Motor slots (CONTRACTS section 1) and default gains
 
@@ -205,7 +206,8 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 | `--host`, `--cmd-port`, `--state-port` | 127.0.0.1, 5555, 5556 | Endpoints |
 | `--watchdog-ms`, `--damping-kd` | 100, HAL damping field kd converted to plant (knees 5; legacy 12 with `--legacy-kd-defaults`) | Safety (section 4) |
 | `--kd-over-field`, `--legacy-kd-defaults` | reject, off | LowCmd kd > 5 dropped like the HAL (CONTRACTS 6.9); `--legacy-kd-defaults` restores the pre-0176 defaults |
-| `--no-cmd-rejects` | off | Omit `LowState.cmd_rejects` for pre-519 clients (CONTRACTS 6.1) |
+| `--no-cmd-rejects` | off | Omit `LowState.cmd_rejects` and `LowState.cmd_decode_drops` for pre-519 clients (CONTRACTS 6.1) |
+| `--no-cmd-decode-drops` | off | Omit only `LowState.cmd_decode_drops`; keep `cmd_rejects` for 519-522 clients (CONTRACTS 6.1) |
 | `--no-wait-for-cmd`, `--wait-timeout-s` | off, 300 | Start-up behaviour |
 | `--no-sim-block`, `--sim-bodies a,b` | off, none | Privileged `sim` block contents |
 | `--trace PATH`, `--trace-every N`, `--report PATH`, `--status-every-s` | none, 5, none, 1.0 | Evidence: npz trace (q, dq, tau, q*, kp, kd, root pose, damping flag, cmd tick, and since 2026-09-24 the `--sim-bodies` poses as `body_names`/`body_pos_w`/`body_quat_wxyz`), JSON report |

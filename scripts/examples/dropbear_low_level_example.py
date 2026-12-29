@@ -206,7 +206,8 @@ if __name__ == "__main__":
                "stage2_max_abs_err_rad_max": float(e.max()) if len(e) else None,
                "published": custom.lowcmd_publisher_.stats, "received": custom.lowstate_subscriber.stats,
                "default_pose": dict(default_pose_info, commanded_sdk=custom.default.tolist()),
-               "cmd_rejects": custom.reject_display.summary()}
+               "cmd_rejects": custom.reject_display.summary(),
+               "cmd_decode_drops": custom.reject_display.decode_drops.summary()}
     print(json.dumps(summary))
     if args.summary:
         args.summary.write_text(json.dumps(summary, indent=2) + "\n")
