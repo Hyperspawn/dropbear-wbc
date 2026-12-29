@@ -40,7 +40,7 @@ def hal_damping_plant_kd(side: str, profile: str | None = None) -> np.ndarray:
     return K.plant_kd_from_wire(HAL_FIELD, gear, side, over_field="reject")[0]
 
 
-def run_bridge(tmp_path, monkeypatch, bridge_args, cmds, duration=0.6, gap_s=0.05):
+def run_bridge(tmp_path, monkeypatch, bridge_args, cmds, duration=0.6, gap_s=0.05, allow_decode_drops=False):
     """Real newton_bridge.main() on the CPU fake plant; \x60cmds\x60 = list of (kp, kd) arrays/scalars sent in order.
     Returns (report, [(kp, kd) applied to the plant])."""
     holder, applied = {}, []
@@ -63,25 +63,107 @@ def run_bridge(tmp_path, monkeypatch, bridge_args, cmds, duration=0.6, gap_s=0.0
     nb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(nb)
     chans = []
+    # Item 524: keep the bridge at each scheduled command until that command has crossed the real
+    # transport and a following LowState has been published. The command subscriber keeps only the
+    # latest frame, so sending the next command after a fixed sleep could overwrite an unread one.
+    # Only this bridge module uses simulated time; host scheduling cannot consume its run window
+    # or expire its watchdog while the test sender is waiting to run.
+    cond = threading.Condition()
+    sends = [0] * len(cmds)
+    sync = {"index": 0, "ready": -1, "received": -1, "published": -1,
+            "abort": False, "finished": False}
+    gap_ticks = max(1, int(round(gap_s / 0.002)))
 
-    def wrap(cls):
-        class W(cls):
-            def Init(self):  # noqa: N802
-                super().Init()
-                chans.append(self)
-        return W
+    class SimClock:
+        def __getattr__(self, name):
+            return getattr(time, name)
 
-    monkeypatch.setattr(nb, "ChannelPublisher", wrap(nb.ChannelPublisher))
-    monkeypatch.setattr(nb, "ChannelSubscriber", wrap(nb.ChannelSubscriber))
+        def perf_counter(self):
+            plant = holder.get("plant")
+            return 1.0 + (float(plant.time_s) if plant is not None else 0.0)
+
+        def perf_counter_ns(self):
+            return int(round(self.perf_counter() * 1e9))
+
+    monkeypatch.setattr(nb, "time", SimClock())
+
+    class BridgePublisher(nb.ChannelPublisher):
+        def Init(self):  # noqa: N802
+            super().Init()
+            chans.append(self)
+
+        def Write(self, msg, *args, **kwargs):  # noqa: N802
+            result = super().Write(msg, *args, **kwargs)
+            with cond:
+                if sync["published"] < sync["received"]:
+                    sync["published"] = sync["received"]
+                    cond.notify_all()
+            return result
+
+    class BridgeSubscriber(nb.ChannelSubscriber):
+        def Init(self):  # noqa: N802
+            super().Init()
+            chans.append(self)
+
+        def Read(self, timeout=0.0):  # noqa: N802
+            i = sync["index"]
+            plant = holder["plant"]
+            if i >= len(cmds) or plant.tick < i * gap_ticks:
+                # Still perform the read for transport counters and decode-drop injection.
+                # A retransmission of an already processed command must not be applied again.
+                super().Read(timeout=timeout)
+                return None
+
+            deadline = time.monotonic() + 20.0
+            with cond:
+                sync["ready"] = i
+                cond.notify_all()
+                while not sync["abort"] and sends[i] == 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise AssertionError(f"test sender did not send LowCmd {i + 1}")
+                    cond.wait(remaining)
+                if sync["abort"]:
+                    raise RuntimeError("bridge test aborted")
+            while True:
+                drops_before = self.crc_errors + self.decode_errors
+                msg = super().Read(timeout=timeout)
+                drops_changed = self.crc_errors + self.decode_errors > drops_before
+                assert not drops_changed or allow_decode_drops, f"bridge could not decode LowCmd {i + 1}"
+                dropped = drops_changed
+                if msg is not None and msg.tick != i + 1:
+                    msg = None
+                with cond:
+                    if msg is not None or dropped:
+                        sync["received"] = i
+                        sync["index"] = i + 1
+                        cond.notify_all()
+                        return msg
+                    if sync["abort"]:
+                        raise RuntimeError("bridge test aborted")
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(f"bridge did not receive LowCmd {i + 1}")
+                    cond.wait(0.002)  # the frame may still be in flight
+
+    monkeypatch.setattr(nb, "ChannelPublisher", BridgePublisher)
+    monkeypatch.setattr(nb, "ChannelSubscriber", BridgeSubscriber)
     monkeypatch.setattr(nb.signal, "signal", lambda *a, **k: None)
     from dropbear_wbc.newton_sim.gpu_lock import GpuLock
     monkeypatch.setattr(nb, "GpuLock", lambda owner: GpuLock(owner, path=tmp_path / "gpu.lock", poll_s=0.01,
                                                              timeout_s=1.0))
     rep = tmp_path / "bridge.json"
-    bt = threading.Thread(target=lambda: nb.main(
-        ["--device", "cpu", "--cmd-port", "0", "--state-port", "0", "--duration", str(duration),
-         "--max-wall-s", "30", "--realtime", "--watchdog-ms", "5000", "--status-every-s", "100", "--report", str(rep),
-         *bridge_args]), daemon=True)
+
+    def run():
+        try:
+            nb.main(["--device", "cpu", "--cmd-port", "0", "--state-port", "0", "--duration", str(duration),
+                     "--max-wall-s", "30", "--watchdog-ms", "5000", "--status-every-s", "100", "--report", str(rep),
+                     *bridge_args])
+        finally:
+            with cond:
+                sync["finished"] = True
+                cond.notify_all()
+
+    bt = threading.Thread(target=run, daemon=True)
     bt.start()
     give_up = time.monotonic() + 20
     while len(chans) < 2:
@@ -89,17 +171,47 @@ def run_bridge(tmp_path, monkeypatch, bridge_args, cmds, duration=0.6, gap_s=0.0
         time.sleep(0.005)
     sub = next(c for c in chans if isinstance(c, nb.ChannelSubscriber))
     pub = ChannelPublisher(LOWCMD, LowCmd, Endpoints(cmd_port=bound_port(sub), state_port=1), role="client")
-    pub.Init()
+
+    def wait_for(key, i, what):
+        deadline = time.monotonic() + 20.0
+        with cond:
+            while sync[key] < i:
+                remaining = deadline - time.monotonic()
+                assert not sync["finished"], f"bridge finished before {what} LowCmd {i + 1}"
+                assert remaining > 0, f"timed out waiting for bridge to {what} LowCmd {i + 1}"
+                cond.wait(remaining)
+
     try:
-        time.sleep(0.3)  # let the SUB subscription settle before the first LowCmd
+        pub.Init()
         for i, (kp, kd) in enumerate(cmds):
-            cmd = LowCmd(tick=i + 1, stamp_ns=time.perf_counter_ns(),
+            wait_for("ready", i, "wait for")
+            cmd = LowCmd(tick=i + 1, stamp_ns=nb.time.perf_counter_ns(),
                          motor=MotorCmdBlock.from_arrays(N, q=0.1, kp=kp, kd=kd))
-            for _ in range(3):  # conflated SUB: repeat so a slow joiner still sees it
-                pub.Write(cmd)
-                time.sleep(gap_s / 3)
+            deadline = time.monotonic() + 20.0
+            while True:
+                with cond:
+                    if sync["received"] >= i:
+                        break
+                    assert not sync["finished"], f"bridge finished before receiving LowCmd {i + 1}"
+                    assert time.monotonic() < deadline, f"bridge did not receive LowCmd {i + 1}"
+                    # PUB/SUB slow joiner and conflated transport: retry until this exact command is read.
+                    # Serialize with the bridge's receipt so a retry cannot overlap the next command.
+                    pub.Write(cmd)
+                    sends[i] += 1
+                    cond.notify_all()
+                    retry = min(deadline, time.monotonic() + 0.05)
+                    while sync["received"] < i and not sync["finished"]:
+                        remaining = retry - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        cond.wait(remaining)
+            wait_for("published", i, "publish after")
         bt.join(timeout=40)
     finally:
+        if bt.is_alive():
+            with cond:
+                sync["abort"] = True
+                cond.notify_all()
         pub.Close()
     assert not bt.is_alive(), "bridge did not finish"
     return json.loads(rep.read_text(encoding="utf-8")), applied

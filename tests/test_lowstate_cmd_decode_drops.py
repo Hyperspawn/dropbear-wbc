@@ -186,7 +186,7 @@ def test_decode_drops_do_not_feed_watchdog(tmp_path, monkeypatch):
 
     monkeypatch.setattr(T.ChannelSubscriber, "Read", read)
     b, _ = kdt.run_bridge(tmp_path, monkeypatch, ["--watchdog-ms", "150"],
-                          [(40.0, kdt.GOOD)] * 4, duration=0.6)
+                          [(40.0, kdt.GOOD)] * 4, duration=0.6, allow_decode_drops=True)
     assert b["status"] == "executed", b.get("error")
     assert b["commands"]["applied"] == 1
     assert b["watchdog_events"]
