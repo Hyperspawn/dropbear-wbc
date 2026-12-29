@@ -25,8 +25,11 @@ from typing import Sequence
 
 import numpy as np
 
+from .cmd_rejects import CmdRejectTracker
 from .motors import NUM_MOTORS
 from .types import (
+    CmdRejectReason,
+    CmdRejects,
     LowCmd,
     LowState,
     MOTOR_AGE_UNKNOWN,
@@ -382,6 +385,12 @@ class HalLowCmdWatchdog:
         self.damping_frames_emitted: int = 0
         self.duplicate_tick_count: int = 0
         self.invalid_cmd_count: int = 0
+        self._cmd_rejects = CmdRejectTracker()  # item 519: publish self.cmd_rejects in LowState.cmd_rejects
+
+    @property
+    def cmd_rejects(self) -> CmdRejects:
+        """Cumulative rejected-command telemetry for LowState.cmd_rejects (item 519). Not cleared by clear_latch."""
+        return self._cmd_rejects.state()
 
     @staticmethod
     def _is_cmd_finite(cmd: LowCmd) -> bool:
@@ -403,10 +412,12 @@ class HalLowCmdWatchdog:
         rx = int(rx_ns)
         if not self._is_cmd_finite(cmd):
             self.invalid_cmd_count += 1
+            self._cmd_rejects.record(CmdRejectReason.NON_FINITE, cmd.tick)
             self.trigger_abort("non_finite_lowcmd", rx)
             return False
 
         if self.state in (LowCmdWatchdogState.TIMED_OUT, LowCmdWatchdogState.ABORTED):
+            self._cmd_rejects.record(CmdRejectReason.HAL_INACTIVE, cmd.tick)
             return False
 
         cmd_tick = int(cmd.tick) & 0xFFFFFFFF
@@ -416,6 +427,7 @@ class HalLowCmdWatchdog:
             and cmd_tick == self._last_cmd_tick
         ):
             self.duplicate_tick_count += 1
+            self._cmd_rejects.record(CmdRejectReason.DUPLICATE_TICK, cmd.tick)
             return False
 
         self._last_cmd = LowCmd(

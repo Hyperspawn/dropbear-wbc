@@ -136,6 +136,7 @@ docstrings are authoritative.
 | `reserve[4]`, `crc` | `crc` | |
 | (none) | `neck` block (6) or `null` | Neck lead-screw states (m, m/s). |
 | (none) | `sim` block or `null` | **Privileged, simulation only.** It holds `time_s`, `root_pos_w` (root link-frame origin), `root_quat_w`, `root_lin_vel_w` (root **CoM** velocity, Newton `body_qd` convention = Isaac Lab `root_lin_vel_w`), `root_ang_vel_w`, and optional `body_names` / `body_pos_w` / `body_quat_w` for bodies requested with `--sim-bodies`. Hardware never has it. `--no-sim-block` turns it off. |
+| (none) | `cmd_rejects{count, last_reason, last_cmd_tick}` | *Item 519.* Rejected LowCmd telemetry, CRC-covered; absent = producer does not report it. See CONTRACTS 6.1. |
 
 ### 3.4 Motor slots (CONTRACTS section 1) and default gains
 
@@ -166,6 +167,7 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 - **Paused until the first command.** The bridge publishes tick-0 state at 50 Hz and does not step physics until a LowCmd arrives. The limit is `--wait-timeout-s`, default 300 s. `--no-wait-for-cmd` starts immediately in damping.
 - **Zero-order hold.** The last command is held and applied every physics step.
 - **Watchdog.** If no LowCmd arrives for more than `--watchdog-ms` (100 ms, wall clock), all motors switch to damping: `kp = 0`, `kd = --damping-kd` (plant-side) or, since item 509 (0176), the HAL damping field kd `motors.DEFAULT_KD_MOTION_MODE` = `min(DEFAULT_KD, 5)` converted to plant damping by `--kd-side` (knees 5 under `output`; `--legacy-kd-defaults` restores the legacy group kd, knees 12), `tau = 0`, `dq* = 0`. A LowCmd whose kd is above the motion-mode field max 5 is dropped by default (`--kd-over-field reject`, like the HAL; `pass` / `clamp` opt in to the older handling) and counted in the report under `lowcmd_kd`; a dropped command does not feed the watchdog (item 515, like the HAL), so a stream of only kd > 5 commands falls into damping. The same holds for a LowCmd the HAL rejects whole (item 518): wrong-size or non-finite q/dq/tau/kp/kd, kp < 0, kd < 0, or kp > 500 (`pass` skips only the kp check); counted under `lowcmd_kd.invalid_reasons`. The next accepted command recovers. Events are logged in the report. Every verify run shows exactly one event, when the runner exits (e.g. `verify_fixed_rt_summary.json`: t = 7.202 s, 102 ms silence).
+- **Rejected commands (item 519).** `LowState.cmd_rejects` reports the cumulative rejected LowCmd count, the last reason and the tick of that command. `policy_runner` warns when it increases and records `cmd_rejects` in its summary; the FSM does not act on this telemetry.
 - **`mode = 0`** on a slot gives zero torque for that motor.
 - **Effort clipping** per motor (table 3.4). The neck uses its own PD at the commanded or initial targets.
 - **Runner exit.** The runner sends a damping LowCmd (`kp = 0`, `kd = passive_kd`) on exit, like Unitree's deploy `Passive`.
@@ -203,6 +205,7 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 | `--host`, `--cmd-port`, `--state-port` | 127.0.0.1, 5555, 5556 | Endpoints |
 | `--watchdog-ms`, `--damping-kd` | 100, HAL damping field kd converted to plant (knees 5; legacy 12 with `--legacy-kd-defaults`) | Safety (section 4) |
 | `--kd-over-field`, `--legacy-kd-defaults` | reject, off | LowCmd kd > 5 dropped like the HAL (CONTRACTS 6.9); `--legacy-kd-defaults` restores the pre-0176 defaults |
+| `--no-cmd-rejects` | off | Omit `LowState.cmd_rejects` for pre-519 clients (CONTRACTS 6.1) |
 | `--no-wait-for-cmd`, `--wait-timeout-s` | off, 300 | Start-up behaviour |
 | `--no-sim-block`, `--sim-bodies a,b` | off, none | Privileged `sim` block contents |
 | `--trace PATH`, `--trace-every N`, `--report PATH`, `--status-every-s` | none, 5, none, 1.0 | Evidence: npz trace (q, dq, tau, q*, kp, kd, root pose, damping flag, cmd tick, and since 2026-09-24 the `--sim-bodies` poses as `body_names`/`body_pos_w`/`body_quat_wxyz`), JSON report |

@@ -836,12 +836,27 @@ needs these details to interoperate. They are additive; nothing above changes.
     `--arm-wait-s` and fails (`abandoned:arm_wait_timeout`, no trip; `tests/test_hal_mode_contract.py`). The Newton
     bridge implements this rule (`newton_bridge.published_mode`). Firmware: no `dropbear_hg-v1` LowState producer
     exists yet (neck/leg sketches up to local 044198a), so the HAL written for item 161 must follow this rule.
+  - *Added for item 519:* optional top-level `cmd_rejects{count, last_reason, last_cmd_tick}` (`CmdRejects`).
+    `count` = uint32 decoded LowCmds the producer rejected since start (saturates at 0xFFFFFFFF); `last_reason` =
+    uint8 `CmdRejectReason`: 0 none, 1 shape, 2 non-finite, 3 kp < 0, 4 kp > 500, 5 kd < 0, 6 kd > 5,
+    7 HAL inactive (timed out / aborted), 8 duplicate tick. Consumers keep unknown future codes and name them
+    `unknown_<n>`. `last_cmd_tick` = uint32 tick of the latest rejected LowCmd. The count and last reason persist
+    after a later accepted command. `None` (absent key) means the producer does not report rejections, which is
+    different from a present block with count 0. The Newton bridge publishes the block in every LowState by default,
+    including while it waits for the first command; `--no-cmd-rejects` omits it. Clamped or passed over-field gains
+    and valid commands ignored by the arm gate are not counted. Frames dropped by the transport before decoding remain
+    in the subscriber's `decode_errors` / `crc_errors`. HAL: `HalLowCmdWatchdog.cmd_rejects` records every rejected
+    command; the HAL sets `LowState.cmd_rejects` from it. A HAL with its own validation uses
+    `dropbear_wbc.sdk.cmd_rejects.CmdRejectTracker`. This block is telemetry only.
 - **CRC.** Unitree's `crc32_core` is applied to the canonical bytes (`<I tick`, `<q stamp_ns`, then every
   array in field order), read as little-endian uint32 words. Patch 0004 appends `<II imu.valid imu.age_us` after
   `imu.rpy`; item 85 appends motor `tau_valid` (uint8×N) then `age_us` (uint32×N) after the motor field arrays
   (and the same for neck when present); item 325 appends `tau_src` (uint8×N) after `age_us` when the key is
   present. Item 413 appends `<IB arm.nonce arm.armed` last (after `sim`) when `arm` is present. A message without
-  those keys is checked over the legacy bytes.
+  those keys is checked over the legacy bytes. Item 144 appends `sample_times` (6.6). Item 519 appends
+  `<IBI cmd_rejects.count cmd_rejects.last_reason cmd_rejects.last_cmd_tick` (9 bytes) last. A receiver older than
+  item 519 drops LowState frames that carry this block as CRC errors: upgrade the receivers first, or run
+  `newton_bridge --no-cmd-rejects`.
 - **Safety semantics.** The robot side holds the last command.
   - If no command arrives for more than 100 ms (wall clock), it switches to damping (`kp=0`, `kd=damping`).
   - The Newton bridge stays paused until the first command arrives.
@@ -1240,6 +1255,9 @@ Two different damping numbers exist; only one may ever reach the wire (`source/d
   q/dq/tau/kp/kd, kp < 0, kd < 0 or kp > 500 (motion-mode field max), before the arm gate; counted under
   `lowcmd_kd.invalid_cmds` / `invalid_reasons` (also in `rejected_cmds`), no watchdog feed. `pass` skips only the
   kp > 500 check; non-finite or negative values never reach the plant in any mode.
+  Item 519: both rejection paths also update `LowState.cmd_rejects` (6.1). `tools/policy_runner.py` prints a
+  rate-limited warning (first five updates, then at most one per second) and writes `summary.cmd_rejects`, with the
+  count seen at connection kept separate as `initial`.
 - **Newton bridge damping mode** (before the first LowCmd with `--no-wait-for-cmd`, comm watchdog, disarmed arm record;
   item 509, 0176): the plant gets the HAL's damping field kd, `motors.DEFAULT_KD_MOTION_MODE` (= `min(DEFAULT_KD, 5)`,
   the prototype HAL slot `kd_damp`: hips 5, knees 5, ankles 4, arms 2), converted to plant damping by `kd_side`

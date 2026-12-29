@@ -67,6 +67,7 @@ from dropbear_wbc.deploy.rt import WallSchedule, apply_rt  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
+from dropbear_wbc.sdk.cmd_rejects import CmdRejectMonitor, reason_name  # noqa: E402
 from dropbear_wbc.sdk.types import (  # noqa: E402
     MOTOR_AGE_UNKNOWN, LowCmd, LowState, MotorCmdBlock, MotorMode, TickStallWatch, TickUnwrapper,
 )
@@ -551,6 +552,22 @@ def main(argv=None) -> int:
     pub = sub = None
     logf = None
     timing_rows = None
+    reject_monitor = CmdRejectMonitor()  # item 519
+    reject_warn = {"n": 0, "t": 0.0}
+
+    def observe_rejects(state):
+        """Telemetry only: warn about dropped LowCmds; never changes what the runner sends."""
+        delta = reject_monitor.update(state)
+        if delta:
+            now = time.perf_counter()
+            if reject_warn["n"] < 5 or now - reject_warn["t"] >= 1.0:
+                last = reject_monitor.last
+                print(f"[runner] WARNING: robot side rejected {delta} new LowCmd(s) "
+                      f"(total {last.count}; last reason {reason_name(last.last_reason)}, "
+                      f"command tick {last.last_cmd_tick})", flush=True)
+                reject_warn["n"] += 1
+                reject_warn["t"] = now
+        return state
     try:
         cfg, ctrl = build(args)
         # Item 292: RT setup before connecting. A best-effort failure is logged in summary["rt"]; --rt-required fails.
@@ -594,6 +611,8 @@ def main(argv=None) -> int:
 
         print(f"[runner] waiting for rt/lowstate on {ep.for_channel(LOWSTATE)} ...", flush=True)
         st = tick_unwrap.state(sub.Read(timeout=args.connect_timeout_s))
+        if st is not None:
+            observe_rejects(st)
         if st is None:
             raise TimeoutError("no LowState received")
         tick_dt = args.tick_dt
@@ -651,6 +670,7 @@ def main(argv=None) -> int:
                 while True:
                     new = tick_unwrap.state(sub.Read(timeout=0.05))
                     if new is not None:
+                        observe_rejects(new)
                         st, last_rx = new, time.perf_counter()
                         if st.tick >= last_tick + decim:
                             break
@@ -674,6 +694,7 @@ def main(argv=None) -> int:
                 step_late_s = sched.wait(record=False)
                 new = tick_unwrap.state(sub.Read(timeout=0.0))
                 if new is not None:
+                    observe_rejects(new)
                     st, last_rx = new, time.perf_counter()
                 elif time.perf_counter() - last_rx > args.state_timeout_s:
                     raise TimeoutError(f"LowState stopped for {args.state_timeout_s} s")
@@ -923,6 +944,7 @@ def main(argv=None) -> int:
             except Exception:  # noqa: BLE001
                 summary["abort_damping_sent"] = False
     finally:
+        summary["cmd_rejects"] = reject_monitor.summary()
         summary["stop"] = stop.to_dict() | {"cause": stop.cause or ("error" if "error" in summary else None)}
         if logf is not None:
             logf.close()

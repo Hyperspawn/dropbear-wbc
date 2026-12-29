@@ -763,6 +763,66 @@ class ArmState:
         return struct.pack("<IB", int(self.nonce), int(self.armed))
 
 
+class CmdRejectReason(IntEnum):
+    """Stable wire codes for ``CmdRejects.last_reason`` (item 519). Never renumber."""
+
+    NONE = 0
+    SHAPE = 1
+    NON_FINITE = 2
+    KP_NEGATIVE = 3
+    KP_OVER_FIELD = 4
+    KD_NEGATIVE = 5
+    KD_OVER_FIELD = 6
+    HAL_INACTIVE = 7     # HAL: timed out / aborted, command not taken
+    DUPLICATE_TICK = 8   # HAL: duplicate command tick
+
+
+@dataclass(frozen=True)
+class CmdRejects:
+    """Robot-side rejected LowCmd telemetry in ``LowState.cmd_rejects`` (item 519).
+
+    Attributes:
+        count: uint32 number of decoded LowCmds the producer dropped as invalid since start; saturates at
+            0xFFFFFFFF. Accepted commands do not clear it.
+        last_reason: uint8 ``CmdRejectReason`` of the latest rejection (0 only while count is 0). Unknown future
+            codes 1..255 decode unchanged.
+        last_cmd_tick: uint32 ``LowCmd.tick`` of the latest rejected command (0 while count is 0).
+
+    Optional on the wire; an older producer omits it and it decodes as ``None`` (unknown, not zero).
+    CRC: ``<IBI count last_reason last_cmd_tick`` appended after every other canonical block.
+    """
+
+    count: int = 0
+    last_reason: int = 0
+    last_cmd_tick: int = 0
+
+    def validate(self) -> None:
+        for name, limit in (("count", 0xFFFFFFFF), ("last_reason", 0xFF), ("last_cmd_tick", 0xFFFFFFFF)):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, (int, np.integer)) or not 0 <= int(v) <= limit:
+                raise ValueError(f"cmd_rejects.{name}: expected integer in 0..{limit}, got {v!r}")
+        if (int(self.count) == 0) != (int(self.last_reason) == 0):
+            raise ValueError("cmd_rejects: last_reason must be 0 exactly when count is 0")
+        if int(self.count) == 0 and int(self.last_cmd_tick) != 0:
+            raise ValueError("cmd_rejects: last_cmd_tick must be 0 when count is 0")
+
+    def to_wire(self) -> dict[str, int]:
+        return {"count": int(self.count), "last_reason": int(self.last_reason),
+                "last_cmd_tick": int(self.last_cmd_tick)}
+
+    @classmethod
+    def from_wire(cls, d: Any) -> "CmdRejects":
+        keys = ("count", "last_reason", "last_cmd_tick")
+        if not isinstance(d, dict) or any(k not in d for k in keys):
+            raise ValueError(f"cmd_rejects: expected map with {', '.join(keys)}, got {d!r}")
+        c = cls(count=d["count"], last_reason=d["last_reason"], last_cmd_tick=d["last_cmd_tick"])
+        c.validate()
+        return cls(count=int(c.count), last_reason=int(c.last_reason), last_cmd_tick=int(c.last_cmd_tick))
+
+    def _canonical(self) -> bytes:
+        return struct.pack("<IBI", int(self.count), int(self.last_reason), int(self.last_cmd_tick))
+
+
 @dataclass
 class SampleTimes:
     """Per-block host monotonic sample timestamps [ns] in ``LowState.sample_times`` (item 144, F6).
@@ -969,6 +1029,8 @@ class LowState:
         sim: optional privileged simulation ground truth (never on hardware).
         arm: optional robot-side arm status (:class:`ArmState`, item 413); ``None`` = producer does not report it.
         crc: CRC32 filled by :meth:`to_bytes` and checked by :meth:`from_bytes`.
+        cmd_rejects: optional rejected LowCmd telemetry (:class:`CmdRejects`, item 519);
+            ``None`` = producer does not report it.
     """
 
     tick: int = 0
@@ -980,6 +1042,7 @@ class LowState:
     arm: ArmState | None = None
     sample_times: SampleTimes | None = None
     crc: int = 0
+    cmd_rejects: CmdRejects | None = None
 
     @property
     def motor_state(self) -> MotorStateBlock:
@@ -1000,6 +1063,8 @@ class LowState:
             self.arm.validate()
         if self.sample_times is not None:
             self.sample_times.validate(NUM_MOTORS)
+        if self.cmd_rejects is not None:
+            self.cmd_rejects.validate()
 
     def _canonical(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
                    neck_src: bool = True) -> bytes:
@@ -1013,6 +1078,8 @@ class LowState:
             parts.append(self.arm._canonical())
         if self.sample_times is not None:  # item 144: appended last, so pre-144 messages keep their CRC bytes
             parts.append(self.sample_times._canonical())
+        if self.cmd_rejects is not None:  # item 519: appended last; messages without it keep their CRC bytes
+            parts.append(self.cmd_rejects._canonical())
         return b"".join(parts)
 
     def compute_crc(self, imu_health: bool = True, motor_health: bool = True, motor_src: bool = True,
@@ -1030,6 +1097,7 @@ class LowState:
             "sim": None if self.sim is None else self.sim.to_wire(), "crc": self.crc,
             **({} if self.arm is None else {"arm": self.arm.to_wire()}),
             **({} if self.sample_times is None else {"sample_times": self.sample_times.to_wire()}),
+            **({} if self.cmd_rejects is None else {"cmd_rejects": self.cmd_rejects.to_wire()}),
         }, use_bin_type=True)
 
     @classmethod
@@ -1049,7 +1117,8 @@ class LowState:
                   sim=None if sim is None else SimState.from_wire(sim),
                   arm=None if d.get("arm") is None else ArmState.from_wire(d["arm"]),
                   sample_times=None if d.get("sample_times") is None else SampleTimes.from_wire(d["sample_times"], NUM_MOTORS),
-                  crc=int(d["crc"]))
+                  crc=int(d["crc"]),
+                  cmd_rejects=None if d.get("cmd_rejects") is None else CmdRejects.from_wire(d["cmd_rejects"]))
         if verify_crc and msg.compute_crc(imu_health=imu_h, motor_health=mot_h, **src) != msg.crc:
             raise CrcError(
                 f"LowState CRC mismatch: got {msg.crc:#010x}, "

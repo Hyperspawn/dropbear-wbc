@@ -20,6 +20,8 @@ Safety/time semantics (mirroring a Unitree robot):
     * Like the HAL ``on_lowcmd``, a LowCmd with a wrong-size or non-finite q/dq/tau/kp/kd, kp < 0, kd < 0 or
       kp above the motion-mode field max 500 is rejected whole (dropped, counted per reason, no watchdog feed),
       checked before the arm gate (item 518). ``--kd-over-field pass`` skips only the kp > 500 range check.
+    * Every LowState carries ``cmd_rejects{count, last_reason, last_cmd_tick}`` (item 519), so a client sees dropped
+      commands before the watchdog trips. ``--no-cmd-rejects`` omits it (pre-519 wire bytes, for older clients).
     * ``--realtime`` throttles to wall-clock time when the simulation is faster;
       when it is slower the bridge runs as fast as it can and reports the
       real-time factor. ``--lockstep-ticks N`` instead blocks after every N-th
@@ -70,7 +72,8 @@ from dropbear_wbc.newton_sim.gpu_lock import GpuLock  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.sim_arm import SimArm, take_arm_requests  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
-from dropbear_wbc.sdk.types import LowCmd, LowState, MotorMode  # noqa: E402
+from dropbear_wbc.sdk.cmd_rejects import CmdRejectTracker, reason_code  # noqa: E402
+from dropbear_wbc.sdk.types import CmdRejectReason, LowCmd, LowState, MotorMode  # noqa: E402
 
 
 
@@ -125,6 +128,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="item 509: reproduce the pre-0176 bridge defaults (--kd-over-field pass and damping-mode kd "
                          "= motors.DEFAULT_KD plant-side, knees 12) for old sim2sim baselines; an explicit "
                          "--kd-over-field / --damping-kd still wins")
+    ap.add_argument("--no-cmd-rejects", action="store_true",
+                    help="item 519: omit LowState.cmd_rejects; publishes the pre-519 wire format for older clients")
     ap.add_argument("--no-wait-for-cmd", action="store_true")
     ap.add_argument("--wait-timeout-s", type=float, default=300.0)
     ap.add_argument("--lockstep-ticks", type=int, default=0)
@@ -396,6 +401,7 @@ def main(argv=None) -> int:
             report["arm"] = {"file": str(args.arm_file) if args.arm_file else None, "start_nonce": args.arm_nonce,
                              "reject_reused": sim_arm.reject_reused, "watchdog_disarms": not args.arm_keep_on_watchdog}
         cmds_ignored_disarmed = 0
+        reject_tracker = CmdRejectTracker()
 
         def enter_damping() -> None:
             """Stop following LowCmd: kp 0, damping kd, published mode 0 (watchdog, item 451 disarm)."""
@@ -422,6 +428,8 @@ def main(argv=None) -> int:
             st = asm.build(r, mode_now)
             if sim_arm is not None:
                 st.arm = sim_arm.state()
+            if not args.no_cmd_rejects:
+                st.cmd_rejects = reject_tracker.state()
             return st
         from dropbear_wbc.sdk.target_ramp import TargetRamp
 
@@ -467,6 +475,7 @@ def main(argv=None) -> int:
                 kd_wire_stats["rejected_cmds"] += 1
                 reasons = kd_wire_stats["invalid_reasons"]
                 reasons[why] = reasons.get(why, 0) + 1
+                reject_tracker.record(reason_code(why), cmd.tick)
                 if kd_wire_stats["invalid_cmds"] <= 5:
                     print(f"[bridge] LowCmd tick {cmd.tick} rejected ({why}; previous command kept, "
                           f"{kd_wire_stats['invalid_cmds']} invalid so far)", flush=True)
@@ -477,6 +486,7 @@ def main(argv=None) -> int:
             except WireKdError as exc:
                 kd_wire_stats["over_field_cmds"] += 1
                 kd_wire_stats["rejected_cmds"] += 1
+                reject_tracker.record(CmdRejectReason.KD_OVER_FIELD, cmd.tick)
                 if kd_wire_stats["rejected_cmds"] <= 5:
                     print(f"[bridge] LowCmd tick {cmd.tick} rejected (kd over field, policy reject; previous command "
                           f"kept, {kd_wire_stats['rejected_cmds']} so far): {exc}", flush=True)
