@@ -1258,6 +1258,10 @@ Two different damping numbers exist; only one may ever reach the wire (`source/d
   Item 519: both rejection paths also update `LowState.cmd_rejects` (6.1). `tools/policy_runner.py` prints a
   rate-limited warning (first five updates, then at most one per second) and writes `summary.cmd_rejects`, with the
   count seen at connection kept separate as `initial`.
+  Item 522: `tools/teleop_arm.py` (main loop and HOME) and `scripts/examples/dropbear_low_level_example.py`
+  use `CmdRejectDisplay` around the same monitor and warning limits. Both write the same `summary.cmd_rejects`.
+  Teleop recordings store the cumulative count of each recorded LowState in `observation.cmd_rejects` (NaN if
+  absent), and `meta/teleop_session.json` holds the final summary, including rejections seen during HOME.
 - **Newton bridge damping mode** (before the first LowCmd with `--no-wait-for-cmd`, comm watchdog, disarmed arm record;
   item 509, 0176): the plant gets the HAL's damping field kd, `motors.DEFAULT_KD_MOTION_MODE` (= `min(DEFAULT_KD, 5)`,
   the prototype HAL slot `kd_damp`: hips 5, knees 5, ankles 4, arms 2), converted to plant damping by `kd_side`

@@ -66,7 +66,11 @@ EXTRA_COLUMNS = {
     "latency.compute_ms": (1, "LowState received -> LowCmd sent [ms]"),
     "latency.state_age_ms": (1, "LowState publish -> received [ms]; NaN when the stamp is not a same-host age"),
     "latency.device_age_ms": (1, "device sample stamp -> LowCmd sent [ms]"),
+    "observation.cmd_rejects": (1, "LowState cmd_rejects.count: cumulative decoded LowCmds rejected by the robot side; "
+                                   "NaN when this LowState does not report it (item 522)"),
 }
+# Columns an older caller may omit; recorded as unknown (NaN).
+OPTIONAL_COLUMNS = frozenset({"observation.cmd_rejects"})
 
 
 LEROBOT_TOLERANCE_S = 1e-4
@@ -150,9 +154,10 @@ class SessionRecorder:
 
     def add(self, **cols) -> None:
         for k in self.rows:
-            if k not in cols:
+            if k not in cols and k not in OPTIONAL_COLUMNS:
                 raise KeyError(f"missing column {k!r}")
-            self.rows[k].append(np.atleast_1d(np.asarray(cols[k], dtype=np.float64)))
+            v = cols.get(k, np.nan) if k in OPTIONAL_COLUMNS else cols[k]
+            self.rows[k].append(np.atleast_1d(np.asarray(v, dtype=np.float64)))
 
     def __len__(self) -> int:
         return len(self.rows["timestamp"])

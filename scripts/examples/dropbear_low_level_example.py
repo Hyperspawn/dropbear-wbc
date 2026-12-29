@@ -42,6 +42,7 @@ from dropbear_wbc.deploy.config import default_pose_symmetry as _default_pose_sy
 from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_kp  # noqa: E402
 from dropbear_wbc.deploy.config import resolve_default_pose as _resolve_default_pose  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
+from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber  # noqa: E402
 from dropbear_wbc.sdk.types import LowCmd, LowState  # noqa: E402
@@ -91,6 +92,7 @@ class Custom:
         self.low_cmd = LowCmd()
         self.low_state: LowState | None = None
         self.first_state = threading.Event()
+        self.reject_display = CmdRejectDisplay("example", stderr=True)  # item 522
         self.errors: list[float] = []
         self.q0 = np.zeros(NUM_MOTOR)
         self.default = np.asarray(motors.DEFAULT_POS if default_pose is None else default_pose, dtype=float).copy()
@@ -106,6 +108,7 @@ class Custom:
     def LowStateHandler(self, msg: LowState):
         self.low_state = msg
         self.last_rx = time.perf_counter()
+        self.reject_display.update(msg)
         if not self.first_state.is_set():
             self.q0 = msg.motor.q.astype(float).copy()
             self.first_state.set()
@@ -202,7 +205,8 @@ if __name__ == "__main__":
     summary = {"rc": rc, "error": error, "damping_sent": damped,"stage2_samples": len(e), "stage2_max_abs_err_rad_p50": float(np.median(e)) if len(e) else None,
                "stage2_max_abs_err_rad_max": float(e.max()) if len(e) else None,
                "published": custom.lowcmd_publisher_.stats, "received": custom.lowstate_subscriber.stats,
-               "default_pose": dict(default_pose_info, commanded_sdk=custom.default.tolist())}
+               "default_pose": dict(default_pose_info, commanded_sdk=custom.default.tolist()),
+               "cmd_rejects": custom.reject_display.summary()}
     print(json.dumps(summary))
     if args.summary:
         args.summary.write_text(json.dumps(summary, indent=2) + "\n")

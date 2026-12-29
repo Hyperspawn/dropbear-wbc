@@ -45,6 +45,7 @@ import numpy as np  # noqa: E402
 
 from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_kp  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
+from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.types import LowCmd, LowState, MotorCmdBlock, TickStallWatch, TickUnwrapper  # noqa: E402
@@ -338,6 +339,7 @@ def main(argv=None) -> int:
     pub = sub = dev = None
     rec = None
     st = None
+    reject_display = CmdRejectDisplay("teleop")  # item 522: telemetry only
     try:
         rot_w = args.ik_rot_weight if args.ik_rot_weight is not None else (0.05 if args.device == "keyboard" else 0.5)
         ik = DropbearArmIK(args.calibration, weights=IKWeights(rotation=rot_w, mode=args.ik_mode))
@@ -389,6 +391,7 @@ def main(argv=None) -> int:
         st = tick_unwrap.state(sub.Read(timeout=args.connect_timeout_s))
         if st is None:
             raise TimeoutError("no LowState received")
+        reject_display.update(st)
         q_start22 = st.motor.q.astype(float).copy()
         t0_tick, t0_wall = st.tick, time.perf_counter()
         print(f"[teleop] connected at tick {st.tick}; device={args.device} rate={rate:.1f} Hz ({decim} ticks) "
@@ -420,6 +423,7 @@ def main(argv=None) -> int:
                 while True:
                     new = tick_unwrap.state(sub.Read(timeout=0.05))
                     if new is not None:
+                        reject_display.update(new)
                         st, last_rx = new, time.perf_counter()
                         if st.tick >= sched_tick:
                             break
@@ -440,6 +444,7 @@ def main(argv=None) -> int:
                 next_wall += dt_step
                 new = tick_unwrap.state(sub.Read(timeout=0.0))
                 if new is not None:
+                    reject_display.update(new)
                     st, last_rx = new, time.perf_counter()
                 elif time.perf_counter() - last_rx > args.state_timeout_s:
                     raise TimeoutError(f"LowState stopped for {args.state_timeout_s} s")
@@ -567,6 +572,7 @@ def main(argv=None) -> int:
                     "latency.compute_ms": (t_tx_ns - t_rx_ns) * 1e-6,
                     "latency.state_age_ms": same_host_age_ms(t_rx_ns, st.stamp_ns),
                     "latency.device_age_ms": ((t_tx_ns - targets.stamp_ns) * 1e-6) if targets is not None else np.nan,
+                    "observation.cmd_rejects": float(st.cmd_rejects.count) if st.cmd_rejects is not None else np.nan,
                 })
         # ---------------------------------------------------------------- HOME + exit
         if st is not None and phase == "teleop":
@@ -598,6 +604,7 @@ def main(argv=None) -> int:
                         pub.Write(last_cmd)
                         last_pub = time.perf_counter()
                     continue
+                reject_display.update(new)  # includes HOME frames between control steps
                 st, home_rx = new, time.perf_counter()
                 if st.tick < last_tick + decim:
                     continue
@@ -634,6 +641,7 @@ def main(argv=None) -> int:
             "device": {"name": dev.name, **({"xr_counts": dev.counts, "url": dev.url} if isinstance(dev, VuerXRSource)
                                             else {})},
         })
+        summary["cmd_rejects"] = reject_display.summary()
         if rec is not None and len(rec):
             arr = rec.arrays()
             if args.analysis_skip_s is not None:
@@ -685,6 +693,8 @@ def main(argv=None) -> int:
                     c.Close()
             except Exception:  # noqa: BLE001
                 pass
+    summary["cmd_rejects"] = reject_display.summary()
+    print(f"[teleop] {reject_display.text()}", flush=True)
     summary["stop"] = stop.to_dict() | {"cause": stop.cause or ("error" if "error" in summary else None)}
     if args.summary:
         args.summary.parent.mkdir(parents=True, exist_ok=True)
