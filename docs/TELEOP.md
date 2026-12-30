@@ -374,7 +374,46 @@ Columns:
     To exclude segments with undecodable commands, find changes between successive non-NaN values of
     `observation.cmd_decode_drops`. These are diagnostic columns and are not part of the GR00T state or action vectors.
 
-Missing for a real GR00T N1.7 fine-tune:
+### Loading training segments (item 525)
+
+`source/dropbear_wbc/teleop/dataset.py` loads a recorded teleop session for training. It reads the session's NPZ,
+or its Parquet file when the NPZ is absent. By default it returns the whole recording as one segment. Enable the
+filter to exclude windows in which `observation.cmd_decode_drops` or `observation.cmd_rejects` changes:
+
+```python
+from dropbear_wbc.teleop.dataset import load_teleop_segments
+
+data = load_teleop_segments("data/teleop/demo", filter_command_errors=True)
+segments = data.segment_arrays()   # sample action chunks within one segment only
+print(data.segments, data.counts)  # half-open [start, stop) frame ranges and counts
+```
+
+```bash
+python tools/filter_teleop_dataset.py data/teleop/demo --filter-command-errors --out data/teleop_filtered/demo
+python tools/filter_teleop_dataset.py data/teleop/demo --filter-command-errors --unknown drop --min-length 16
+```
+
+- The first reported value of each counter is its baseline. Every later reported value is compared with the last
+  reported value; NaN (or another non-finite value) is unknown and does not replace it. Both increases and decreases
+  (counter restarts) are changes.
+- A change observed at frame `i`, after the previous report at frame `p`, excludes the whole interval from `p + 1`
+  through `i`, plus `pre_frames` frames ending at `p` and `post_frames` frames after `i`. Defaults are 1 and 3
+  (20 ms and 60 ms at 50 Hz). Overlapping windows merge, and windows are clipped at the recording boundaries.
+- `unknown="keep"` (default) retains unknown frames outside those windows, including legacy recordings without
+  counter columns, and reports how many there are. `unknown="drop"` removes every frame in which either counter is
+  missing or unknown.
+- `min_length` discards remaining segments shorter than that many frames (default 1). Set it to 16 to keep only
+  segments long enough for a 16-step action chunk.
+- The result has `keep`, `affected` and `unknown` masks, `segments`, per-counter change indices and `counts`.
+  `filter_teleop_frames` applies the same filter to in-memory arrays.
+- The CLI prints a JSON summary. With `--out` it writes each segment to a separate NPZ in a new directory outside
+  the source session, plus `manifest.json`. Exported segments preserve the original timestamps and add
+  `source_frame_index`. Use `observation.state` and `action` for training, not the diagnostic counters.
+- Recording is unchanged. The filter concerns recorded TELEOP frames; errors seen only during HOME remain in the
+  final session metadata. It does not split recordings at skipped control steps (`time.skipped_steps`).
+  `tools/build_groot_dataset.py` builds from separate tabletop raw episodes, which do not store these counters.
+
+### Missing for a real GR00T N1.7 fine-tune
 - a **camera stream**: GR00T is a VLA; the Newton bridge renders nothing headless;
 - **many episodes of real tasks**: these are scripted motions without objects or task success;
 - **objects in the scene** and a hand or gripper.
@@ -423,6 +462,7 @@ upper-body targets, as in GR00T-WholeBodyControl / SONIC or unitree_rl_lab's mim
 | `source/dropbear_wbc/teleop/frames.py` | XR conventions (televuer), `OperatorMapping` |
 | `source/dropbear_wbc/teleop/devices.py` | `ScriptedSource`, `KeyboardSource`, `VuerXRSource` (Vuer server process) |
 | `source/dropbear_wbc/teleop/recorder.py` | LeRobot-v2.1-like session writer |
+| `source/dropbear_wbc/teleop/dataset.py`, `tools/filter_teleop_dataset.py` | Training segments loader and optional command-error filter |
 | `tools/teleop_arm.py` | The teleop client (loop, phases, recording, analysis) |
 | `tools/extract_arm_inertia.py` -> `data/teleop/arm_inertia.json` | Arm inertials from the Newton model (CPU) |
 | `tools/sim_xr_client.py` | Simulated WebXR headset (Vuer websocket protocol) |
