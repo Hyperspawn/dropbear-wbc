@@ -68,9 +68,12 @@ EXTRA_COLUMNS = {
     "latency.device_age_ms": (1, "device sample stamp -> LowCmd sent [ms]"),
     "observation.cmd_rejects": (1, "LowState cmd_rejects.count: cumulative decoded LowCmds rejected by the robot side; "
                                    "NaN when this LowState does not report it (item 522)"),
+    "observation.cmd_decode_drops": (1, "LowState cmd_decode_drops: cumulative crc_errors + decode_errors, LowCmd "
+                                        "frames dropped before decoding; NaN when this LowState does not report it "
+                                        "(item 523)"),
 }
 # Columns an older caller may omit; recorded as unknown (NaN).
-OPTIONAL_COLUMNS = frozenset({"observation.cmd_rejects"})
+OPTIONAL_COLUMNS = frozenset({"observation.cmd_rejects", "observation.cmd_decode_drops"})
 
 
 LEROBOT_TOLERANCE_S = 1e-4

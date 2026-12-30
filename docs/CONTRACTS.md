@@ -858,6 +858,12 @@ needs these details to interoperate. They are additive; nothing above changes.
     (8 bytes) appended after `cmd_rejects`. An older receiver drops frames carrying this block as CRC errors.
     `tools/policy_runner.py`, `tools/teleop_arm.py` and `scripts/examples/dropbear_low_level_example.py` warn with the
     same rate limit and write `summary.cmd_decode_drops`. Telemetry only; dropped frames do not feed the watchdog.
+    Item 523: teleop recordings store the cumulative `crc_errors + decode_errors` of each recorded LowState in
+    `observation.cmd_decode_drops` (scalar float64; NaN if absent, 0 if reported and zero). Only the TELEOP phase is
+    recorded frame by frame; HOME drops appear in `meta/teleop_session.json`, which also keeps the final separate counts.
+    A change between successive reported values marks new drops or a counter restart; a training segment containing
+    that change can be excluded. Treat NaN as unknown, not zero, and compare the next reported value with the last
+    reported one. The first recorded value is the recording baseline.
 - **CRC.** Unitree's `crc32_core` is applied to the canonical bytes (`<I tick`, `<q stamp_ns`, then every
   array in field order), read as little-endian uint32 words. Patch 0004 appends `<II imu.valid imu.age_us` after
   `imu.rpy`; item 85 appends motor `tau_valid` (uint8×N) then `age_us` (uint32×N) after the motor field arrays
@@ -1272,6 +1278,7 @@ Two different damping numbers exist; only one may ever reach the wire (`source/d
   use `CmdRejectDisplay` around the same monitor and warning limits. Both write the same `summary.cmd_rejects`.
   Teleop recordings store the cumulative count of each recorded LowState in `observation.cmd_rejects` (NaN if
   absent), and `meta/teleop_session.json` holds the final summary, including rejections seen during HOME.
+  Item 523: recordings also store `observation.cmd_decode_drops` per frame (6.1).
 - **Newton bridge damping mode** (before the first LowCmd with `--no-wait-for-cmd`, comm watchdog, disarmed arm record;
   item 509, 0176): the plant gets the HAL's damping field kd, `motors.DEFAULT_KD_MOTION_MODE` (= `min(DEFAULT_KD, 5)`,
   the prototype HAL slot `kd_damp`: hips 5, knees 5, ankles 4, arms 2), converted to plant damping by `kd_side`

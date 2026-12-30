@@ -573,6 +573,9 @@ def main(argv=None) -> int:
                     "latency.state_age_ms": same_host_age_ms(t_rx_ns, st.stamp_ns),
                     "latency.device_age_ms": ((t_tx_ns - targets.stamp_ns) * 1e-6) if targets is not None else np.nan,
                     "observation.cmd_rejects": float(st.cmd_rejects.count) if st.cmd_rejects is not None else np.nan,
+                    "observation.cmd_decode_drops": float(int(st.cmd_decode_drops.crc_errors)
+                                                         + int(st.cmd_decode_drops.decode_errors))
+                    if st.cmd_decode_drops is not None else np.nan,
                 })
         # ---------------------------------------------------------------- HOME + exit
         if st is not None and phase == "teleop":

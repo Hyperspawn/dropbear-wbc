@@ -367,7 +367,12 @@ Columns:
   - `target.*_wrist`, `fk.*_wrist`, `fk_cmd.*_wrist`, `sim.*_wrist` (xyz + quat wxyz, torso frame);
   - `ik.pos_err_m` / `ik.rot_err_rad`;
   - `time.*`, `teleop.tracking`;
-  - `latency.{compute,state_age,device_age}_ms`.
+  - `latency.{compute,state_age,device_age}_ms`;
+  - `observation.cmd_rejects`: cumulative decoded LowCmds rejected by the robot (item 522);
+  - `observation.cmd_decode_drops`: cumulative LowCmd frames dropped for CRC or other decoding errors (item 523).
+    Both counters are float64 and NaN when the frame's LowState does not report them; 0 means reported zero.
+    To exclude segments with undecodable commands, find changes between successive non-NaN values of
+    `observation.cmd_decode_drops`. These are diagnostic columns and are not part of the GR00T state or action vectors.
 
 Missing for a real GR00T N1.7 fine-tune:
 - a **camera stream**: GR00T is a VLA; the Newton bridge renders nothing headless;
