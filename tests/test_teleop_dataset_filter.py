@@ -260,3 +260,45 @@ def test_recorded_teleop_session_filters_decode_drops(tmp_path, monkeypatch):
     assert not r.keep[gap[0]:after + 1].any()
     assert r.changes[REJECTS]
     assert ds.load_teleop_segments(rec).keep.all()
+def test_recorder_closes_empty_session_with_parquet(tmp_path):
+    pa = pytest.importorskip("pyarrow")
+    import pyarrow.parquet as pq
+
+    root = record(tmp_path / "empty", frames(n=0))
+    path = root / "data/chunk-000/episode_000000.parquet"
+    table = pq.read_table(path)
+    info = json.loads((root / "meta/info.json").read_text())
+    assert table.num_rows == 0 and info["total_frames"] == 0
+    for name, (w, _) in EXTRA_COLUMNS.items():
+        expected = pa.list_(pa.float32()) if w > 1 else pa.float64()
+        assert table.schema.field(name).type == expected
+    assert ds.load_teleop_segments(root).segments == []
+    (root / "extras/episode_000000.npz").unlink()
+    assert ds.load_teleop_segments(root).segments == []
+    assert ds.load_teleop_segments(root, filter_command_errors=True).segments == []
+
+
+@pytest.mark.parametrize("n", [0, 3])
+def test_recorder_parquet_scalar_columns_without_pyarrow(tmp_path, monkeypatch, n):
+    import types
+
+    written = {}
+    pa = types.ModuleType("pyarrow")
+    pa.array = lambda values, type=None: list(values)
+    pa.list_ = lambda type: ("list", type)
+    pa.float32 = lambda: "float32"
+    pa.table = lambda cols: cols
+    parquet = types.ModuleType("pyarrow.parquet")
+
+    def write_table(table, path):
+        written.update(table)
+        Path(path).write_bytes(b"")
+
+    parquet.write_table = write_table
+    pa.parquet = parquet
+    monkeypatch.setitem(sys.modules, "pyarrow", pa)
+    monkeypatch.setitem(sys.modules, "pyarrow.parquet", parquet)
+    root = record(tmp_path / "s", frames(n=n))
+    assert (root / "data/chunk-000/episode_000000.parquet").is_file()
+    for name, (w, _) in EXTRA_COLUMNS.items():
+        assert written[name] == ([0.0] * n if w == 1 else [[0.0] * w] * n)

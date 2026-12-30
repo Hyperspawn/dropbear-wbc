@@ -197,8 +197,11 @@ class SessionRecorder:
             }
             for k, (w, _) in EXTRA_COLUMNS.items():
                 v = arr[k]
-                cols[k] = pa.array(v.astype(np.float32).tolist(), pa.list_(pa.float32())) if w > 1 else \
-                    pa.array(v[:, 0].astype(np.float64))
+                if w > 1:
+                    cols[k] = pa.array(v.astype(np.float32).tolist(), pa.list_(pa.float32()))
+                else:
+                    # An empty session stores every column as a 1-D (0,) array.
+                    cols[k] = pa.array((v[:, 0] if n else v).astype(np.float64))
             path = self.root / "data" / "chunk-000" / "episode_000000.parquet"
             path.parent.mkdir(parents=True, exist_ok=True)
             pq.write_table(pa.table(cols), path)
