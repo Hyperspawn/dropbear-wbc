@@ -1,4 +1,5 @@
-"""Load teleop recordings as training segments; --filter-command-errors excludes command-error windows."""
+"""Load teleop recordings as training segments; --filter-command-errors excludes command-error windows and
+--split-on-skipped-steps separates segments at missed control periods."""
 from __future__ import annotations
 
 import sys

@@ -6,6 +6,7 @@ segment is contiguous in recorded frame indices, so action chunks should be samp
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import sys
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+SKIPPED_STEPS = "time.skipped_steps"
 COUNTERS = ("observation.cmd_decode_drops", "observation.cmd_rejects")
 DEFAULT_PRE_FRAMES = 1
 DEFAULT_POST_FRAMES = 3
@@ -31,19 +33,23 @@ class TeleopSegments:
     counts: dict
     enabled: bool
     fps: float | None = None
+    timing_splits: dict | None = None
 
     def segment_arrays(self) -> list[dict[str, np.ndarray]]:
         """Copy each kept segment separately; train on one segment at a time."""
         return [{k: v[s:e].copy() for k, v in self.columns.items()} for s, e in self.segments]
 
     def summary(self) -> dict:
-        return {
+        out = {
             "enabled": self.enabled,
             "fps": self.fps,
             "segments": [list(s) for s in self.segments],
             "changes": {k: list(v) for k, v in self.changes.items()},
             "counts": self.counts,
         }
+        if self.timing_splits is not None:
+            out["timing_splits"] = self.timing_splits
+        return out
 
 
 def load_teleop_recording(path: str | Path) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], float | None]:
@@ -131,6 +137,7 @@ def filter_teleop_frames(
     min_length: int = 1,
     fps: float | None = None,
     labels: dict[str, np.ndarray] | None = None,
+    split_on_skipped_steps: bool = False,
 ) -> TeleopSegments:
     """Return contiguous training segments and a keep mask.
 
@@ -142,7 +149,18 @@ def filter_teleop_frames(
     (the unknown interval and the frame reporting the change), the pre_frames frames ending at p, and the
     post_frames frames after i. unknown="keep" retains other unknown frames; unknown="drop" removes
     every frame where either counter is missing or unknown.
+
+    split_on_skipped_steps=True independently starts a new segment before each frame whose
+    time.skipped_steps is positive. The minimum length applies to the resulting segments.
     """
+    if split_on_skipped_steps:
+        minimum = _nonnegative_int("min_length", min_length)
+        if minimum < 1:
+            raise ValueError("min_length must be at least 1")
+        result = filter_teleop_frames(arrays, enabled=enabled, pre_frames=pre_frames, post_frames=post_frames,
+                                      unknown=unknown, min_length=1, fps=fps, labels=labels)
+        return _split_skipped_steps(result, minimum)
+
     columns: dict[str, np.ndarray] = {}
     for k, v in arrays.items():
         if k in _LABELS:
@@ -218,6 +236,61 @@ def filter_teleop_frames(
                           True, fps)
 
 
+def _split_skipped_steps(result: TeleopSegments, min_length: int) -> TeleopSegments:
+    """Start new segments where the recorder reports missed control periods (item 526)."""
+    columns = result.columns
+    n = len(result.keep)
+    for k, v in columns.items():
+        if v.ndim == 0 or len(v) != n:
+            raise ValueError(f"{k} has shape {v.shape}, expected {n} frames")
+    if SKIPPED_STEPS not in columns:
+        if n:
+            raise ValueError(f"split_on_skipped_steps requires the {SKIPPED_STEPS} column")
+        skipped = np.zeros((0,), dtype=np.float64)
+    else:
+        skipped = _counter(columns, SKIPPED_STEPS, n)
+    invalid = ~np.isfinite(skipped) | (skipped < 0) | (skipped != np.floor(skipped))
+    if invalid.any():
+        i = int(np.flatnonzero(invalid)[0])
+        raise ValueError(f"{SKIPPED_STEPS} must contain non-negative integers; invalid value at frame {i}")
+
+    # The recorded value belongs to the transition into this frame; it is not a cumulative counter.
+    # Frame 0 has no preceding recorded frame.
+    boundaries = [int(i) for i in np.flatnonzero(skipped > 0) if i > 0]
+    keep = result.keep.copy()
+    segments: list[tuple[int, int]] = []
+    splits: list[int] = []
+    short = 0
+    for s, e in result.segments:
+        cuts = boundaries[bisect.bisect_right(boundaries, s):bisect.bisect_left(boundaries, e)]
+        splits.extend(cuts)
+        points = [s, *cuts, e]
+        for a, b in zip(points[:-1], points[1:]):
+            if b - a < min_length:
+                keep[a:b] = False
+                short += b - a
+            else:
+                segments.append((a, b))
+
+    counts = dict(result.counts)
+    kept = int(keep.sum())
+    counts.update(kept_frames=kept, excluded_frames=int(n - kept),
+                  kept_fraction=float(kept / n) if n else 0.0, kept_segments=len(segments),
+                  short_segment_frames=short)
+    if "settings" in counts:
+        counts["settings"] = {**counts["settings"], "min_length": min_length}
+    result.keep = keep
+    result.segments = segments
+    result.counts = counts
+    result.timing_splits = {
+        "boundaries": boundaries,              # every recorded frame after missed control periods
+        "splits": splits,                       # boundaries inside segments kept by the command-error filter
+        "skipped_steps_total": int(skipped.sum()),
+        "min_length": min_length,
+    }
+    return result
+
+
 def _counts(n, keep, segments, affected, missing, short, changes, unknown_by_column) -> dict:
     kept = int(keep.sum())
     return {
@@ -246,6 +319,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("sessions", nargs="+", type=Path, help="session directories, or .npz / .parquet recordings")
     ap.add_argument("--filter-command-errors", action="store_true",
                     help="exclude windows where observation.cmd_decode_drops or observation.cmd_rejects changes")
+    ap.add_argument("--split-on-skipped-steps", action="store_true",
+                    help="start a new segment before each frame with time.skipped_steps > 0; "
+                         "can be combined with --filter-command-errors")
     ap.add_argument("--unknown", choices=("keep", "drop"), default=None,
                     help="frames without counter telemetry: keep them (default) or drop them")
     ap.add_argument("--pre-frames", type=int, default=None, help="frames before the change interval (default 1)")
@@ -258,7 +334,11 @@ def main(argv: list[str] | None = None) -> int:
     for key in ("unknown", "pre_frames", "post_frames", "min_length"):
         if getattr(a, key) is not None:
             options[key] = getattr(a, key)
-    if options and not a.filter_command_errors:
+    filter_settings = set(options)
+    if a.split_on_skipped_steps:
+        filter_settings.discard("min_length")
+        options["split_on_skipped_steps"] = True
+    if filter_settings and not a.filter_command_errors:
         ap.error("filter settings require --filter-command-errors")
     try:
         results = [load_teleop_segments(p, filter_command_errors=a.filter_command_errors, **options)

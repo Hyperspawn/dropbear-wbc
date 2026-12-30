@@ -410,8 +410,31 @@ python tools/filter_teleop_dataset.py data/teleop/demo --filter-command-errors -
   the source session, plus `manifest.json`. Exported segments preserve the original timestamps and add
   `source_frame_index`. Use `observation.state` and `action` for training, not the diagnostic counters.
 - Recording is unchanged. The filter concerns recorded TELEOP frames; errors seen only during HOME remain in the
-  final session metadata. It does not split recordings at skipped control steps (`time.skipped_steps`).
+  final session metadata. The command-error filter alone does not split recordings at skipped control steps
+  (`time.skipped_steps`); add `--split-on-skipped-steps` for that (below).
   `tools/build_groot_dataset.py` builds from separate tabletop raw episodes, which do not store these counters.
+
+### Splitting at skipped control steps (item 526)
+
+`time.skipped_steps` is the number of control periods missed immediately before a frame; it is not cumulative.
+Pass `split_on_skipped_steps=True` to `load_teleop_segments` or `filter_teleop_frames`, or use the CLI flag:
+
+```bash
+python tools/filter_teleop_dataset.py data/teleop/demo --split-on-skipped-steps --min-length 16 --out data/teleop_split/demo
+python tools/filter_teleop_dataset.py data/teleop/demo --split-on-skipped-steps --filter-command-errors
+```
+
+- A frame `i > 0` with a positive value starts a new segment. Both the frame before and the frame after are kept,
+  and two consecutive frames with positive values are two separate boundaries. A skip before the first frame does
+  not add a boundary.
+- Splitting is disabled by default and works independently of `--filter-command-errors` or together with it.
+  Combined use never restores frames excluded by the command-error filter. `min_length` is applied after splitting.
+- The summary adds `timing_splits`: all discontinuity indices, the splits inside retained segments, the total skipped
+  steps and the minimum length. Default summaries do not include this field.
+- If a non-empty recording has no `time.skipped_steps` column, or a value is unknown, negative or not an integer,
+  requested splitting fails with an error rather than treating unknown timing as continuous.
+- The split uses the recorded `time.skipped_steps`. The teleop loop records skipped periods with `--clock sim`;
+  with `--clock wall` this column is always 0.
 
 ### Missing for a real GR00T N1.7 fine-tune
 - a **camera stream**: GR00T is a VLA; the Newton bridge renders nothing headless;

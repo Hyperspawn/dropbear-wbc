@@ -8,7 +8,7 @@ Modules
                     (scripted, keyboard, WebXR via Vuer).
 * :mod:`.gravity`   gravity feed-forward torques for the arm motors (xr_teleoperate's ``pin.rnea`` equivalent).
 * :mod:`.recorder`  LeRobot-v2-like session recorder (parquet + meta JSON + GR00T ``modality.json`` draft).
-* :mod:`.dataset`   training segments loader with an optional filter for recorded command errors.
+* :mod:`.dataset`   training segments loader with optional filtering of recorded command errors and splitting at skipped steps.
 
 See ``docs/TELEOP.md``.
 """
