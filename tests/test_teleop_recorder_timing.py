@@ -44,6 +44,29 @@ def test_uniform_lerobot_timestamps_and_reported_drift(tmp_path):
         assert chk["timestamp_source"] == "parquet" and chk["lerobot_v21_valid"]
 
 
+def test_check_timing_accepts_an_empty_session(tmp_path):
+    rec = SessionRecorder(tmp_path / "s", fps=50.0, task="t")
+    written = rec.close({})
+    chk = check_timing(tmp_path / "s")
+    assert chk["frames"] == 0 and chk["lerobot_timestamps_ok"] and chk["real_clock_uniform"]
+    assert "lerobot_max_abs_err_s" not in chk
+    expected = "parquet" if written.get("parquet") else "recomputed (frame_index / fps)"
+    assert chk["timestamp_source"] == expected
+
+
+def test_check_timing_parquet_without_rows(tmp_path):
+    pq = pytest.importorskip("pyarrow.parquet")
+    pa = pytest.importorskip("pyarrow")
+    rec = SessionRecorder(tmp_path / "s", fps=50.0, task="t")
+    rec.add(**_row(0.02, 0, 0))
+    rec.close({})
+    path = tmp_path / "s" / "data" / "chunk-000" / "episode_000000.parquet"
+    pq.write_table(pa.table({"timestamp": pa.array([], pa.float32()), "frame_index": pa.array([], pa.int64())}), path)
+    chk = check_timing(tmp_path / "s")
+    assert chk["timestamp_source"] == "parquet" and chk["lerobot_timestamps_ok"]
+    assert chk["lerobot_max_abs_err_s"] <= 1e-4  # value from the NPZ frames is kept
+
+
 def test_background_reload_never_blocks_the_loop(tmp_path):
     """The 0.5 s factory runs off the 50 Hz loop.
 

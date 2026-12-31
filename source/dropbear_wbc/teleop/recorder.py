@@ -124,8 +124,9 @@ def check_timing(root: str | Path) -> dict:
             ts = np.asarray(t.column("timestamp").to_numpy(), dtype=np.float64)
             fi = np.asarray(t.column("frame_index").to_numpy(), dtype=np.float64)
             err = np.abs(ts - fi / fps)
-            out["lerobot_max_abs_err_s"] = float(err.max())
-            out["lerobot_timestamps_ok"] = bool(err.max() <= LEROBOT_TOLERANCE_S)
+            if err.size:  # an empty session has no timestamps to check
+                out["lerobot_max_abs_err_s"] = float(err.max())
+                out["lerobot_timestamps_ok"] = bool(err.max() <= LEROBOT_TOLERANCE_S)
             out["timestamp_source"] = "parquet"
         except ImportError:
             pass
