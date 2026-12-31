@@ -867,6 +867,8 @@ needs these details to interoperate. They are additive; nothing above changes.
     Item 526: `load_teleop_segments(path, split_on_skipped_steps=True)` and
     `tools/filter_teleop_dataset.py --split-on-skipped-steps` start a new training segment before each frame after
     the first whose `time.skipped_steps` is positive. Off by default; independent of the command-error filter.
+    Item 530: `--clock wall` teleop records `time.skipped_steps` too (whole periods a step wakes late; the loop
+    stays on the period grid instead of sending the missed periods back-to-back); before 530 it was always 0.
     Item 525: `dropbear_wbc.teleop.dataset.load_teleop_segments(path, filter_command_errors=True)` and
     `tools/filter_teleop_dataset.py --filter-command-errors` optionally exclude these changes and the same changes in
     `observation.cmd_rejects`, with guard windows and a keep/drop policy for unknown frames. Default loading keeps all

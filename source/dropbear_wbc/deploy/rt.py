@@ -75,6 +75,7 @@ class WallSchedule:
         self.slot: int | None = None  # grid slot (period index from t0) the current step started in
         self.late_threshold = 0.25 * self.period if late_threshold_s is None else float(late_threshold_s)
         self.steps = self.overrun_steps = self.skipped_slots = 0
+        self.last_skip = 0  # whole slots skipped right before the step started by the last wait() (item 530)
         self.late_s: list[float] = []
 
     def wait(self, record: bool = True) -> float:
@@ -94,6 +95,7 @@ class WallSchedule:
         # Item 306: the slot this step actually runs in. A burst puts two steps in one slot; a step that is merely
         # late (or lands just before a re-anchored slot) only shortens the gap to the next one.
         self.slot = int((now - self.t0) / self.period + 1e-6)
+        self.last_skip = skip
         self._pending = (late, skip)
         if record:
             self.record()

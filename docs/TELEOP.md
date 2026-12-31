@@ -433,8 +433,9 @@ python tools/filter_teleop_dataset.py data/teleop/demo --split-on-skipped-steps 
   steps and the minimum length. Default summaries do not include this field.
 - If a non-empty recording has no `time.skipped_steps` column, or a value is unknown, negative or not an integer,
   requested splitting fails with an error rather than treating unknown timing as continuous.
-- The split uses the recorded `time.skipped_steps`. The teleop loop records skipped periods with `--clock sim`;
-  with `--clock wall` this column is always 0.
+- The split uses the recorded `time.skipped_steps`. The teleop loop records skipped periods with `--clock sim` and,
+  since item 530, with `--clock wall` (a step that wakes one or more whole periods late skips those periods and stays
+  on the grid; it no longer sends them back-to-back). Wall-clock recordings made before item 530 always have 0.
 
 ### Missing for a real GR00T N1.7 fine-tune
 - a **camera stream**: GR00T is a VLA; the Newton bridge renders nothing headless;

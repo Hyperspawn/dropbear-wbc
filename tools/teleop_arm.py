@@ -17,7 +17,8 @@ A) unless ``--auto-start``; ``c`` / left controller X calibrates the XR mapping 
 
 Clocks: ``--clock sim`` (default) steps every ``1 / rate / tick_dt`` bridge ticks (simulated time, like
 ``tools/policy_runner.py``); ``--clock wall`` uses a fixed wall-clock period (interactive devices with a real-time
-bridge).
+bridge). Both stay on their period grid: periods missed by a late step are skipped and counted in
+``time.skipped_steps``, not sent back-to-back (item 530).
 
 Recording (``--record``): ``data/teleop/<session>/`` in a LeRobot-v2.1-like layout (see
 ``dropbear_wbc.teleop.recorder``); ``--summary`` writes the measured tracking error and latency.
@@ -44,6 +45,7 @@ sys.path[:0] = [str(ROOT / "source"), str(ROOT / "third_party" / "pydeps")]
 import numpy as np  # noqa: E402
 
 from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_kp  # noqa: E402
+from dropbear_wbc.deploy.rt import WallSchedule  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
@@ -411,12 +413,15 @@ def main(argv=None) -> int:
         last_pub = time.perf_counter()
         keepalives = 0
         overruns = 0
-        next_wall = time.perf_counter()
         transitions = []
         events_log = []
         steps = 0
         loop_wall = []
         dt_step = decim * args.tick_dt
+        # wall clock (item 530): steps stay on the period grid; a step that starts >= 1 period late skips the missed
+        # slots (counted in time.skipped_steps) instead of sending them back-to-back to catch up
+        wall_sched = (WallSchedule(dt_step, clock=time.perf_counter, sleep=time.sleep)
+                      if args.clock == "wall" else None)
         q_des_prev = None
         while not stop.flag:
             if args.clock == "sim":
@@ -438,10 +443,7 @@ def main(argv=None) -> int:
                         last_pub = time.perf_counter()
                         keepalives += 1
             else:
-                now = time.perf_counter()
-                if next_wall > now:
-                    time.sleep(next_wall - now)
-                next_wall += dt_step
+                wall_sched.wait()
                 new = tick_unwrap.state(sub.Read(timeout=0.0))
                 if new is not None:
                     reject_display.update(new)
@@ -450,13 +452,15 @@ def main(argv=None) -> int:
                     raise TimeoutError(f"LowState stopped for {args.state_timeout_s} s")
             t_rx_ns = time.perf_counter_ns()
             t = (st.tick - t0_tick) * args.tick_dt if args.clock == "sim" else time.perf_counter() - t0_wall
-            # control periods missed before this step (sim clock: the newest LowState is more than one period ahead)
+            # control periods missed before this step (sim clock: the newest LowState is more than one period ahead;
+            # wall clock: the step woke one or more whole periods after its slot, item 530)
             # (review fix 2026-09-24) stay on the grid: a late state is used for its grid step; whole periods missed
             # are counted (the old rule re-based the grid on every late state, so the sim time of the frames drifted)
-            skipped_steps = 0
             if args.clock == "sim":
                 skipped_steps = max(0, (st.tick - sched_tick) // decim)
                 sched_tick += decim * (skipped_steps + 1)
+            else:
+                skipped_steps = wall_sched.last_skip
             overruns += int(skipped_steps > 0)
             last_tick = st.tick
             loop_wall.append(time.perf_counter())

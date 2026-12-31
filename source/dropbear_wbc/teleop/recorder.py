@@ -18,9 +18,9 @@ commanded semantic arm angles (10), plus motor-space and diagnostic columns (see
 Timing (review fix 2026-09-24): LeRobot v2.1 checks ``timestamp`` against ``frame_index / fps`` (tolerance 1e-4 s), and
 GR00T's ``delta_indices`` assume uniform frames. The recorder therefore writes ``timestamp = frame_index / fps``; the
 real clock of each frame stays in ``time.sim_s`` / ``time.wall_s`` and control periods the loop missed before a frame
-(an overrunning sim-clock loop skips ticks) are counted in ``time.skipped_steps``. :func:`check_timing` reports both the
-LeRobot check and the real-clock drift; ``meta/episodes_stats.jsonl`` (v2.1) is written next to the v2.0-style
-``stats.json``.
+(a late sim- or wall-clock step skips them, item 530) are counted in ``time.skipped_steps``. :func:`check_timing`
+reports both the LeRobot check and the real-clock drift; ``meta/episodes_stats.jsonl`` (v2.1) is written next to the
+v2.0-style ``stats.json``.
 """
 from __future__ import annotations
 
