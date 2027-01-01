@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import threading
 import time
@@ -86,9 +87,26 @@ class DropbearJointIndex:
     RightWristRoll = motors.motor_index("RH_wrist_roll")
 
 
+def finite_float(text: str) -> float:
+    """argparse type: a finite float. NaN and +-inf are rejected before any transport is opened (item 538):
+    ``--duration inf`` never ended by time, ``--duration nan`` wrote nothing, and ``--state-timeout-s nan`` silently
+    disabled the stale-LowState abort (``nan > 0`` is False)."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid float value: {text!r}") from None
+    if not math.isfinite(value):
+        raise argparse.ArgumentTypeError(f"must be a finite number, got {text!r}")
+    return value
+
+
 class Custom:
     def __init__(self, duration: float, connect_timeout_s: float = 20.0, state_timeout_s: float = 0.5,
                  default_pose=None):
+        for name, value in (("duration", duration), ("connect_timeout_s", connect_timeout_s),
+                            ("state_timeout_s", state_timeout_s)):
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite, got {value!r}")  # item 538
         self.connect_timeout_s = connect_timeout_s
         self.state_timeout_s = state_timeout_s  # <= 0 disables
         self.last_rx = 0.0
@@ -193,12 +211,12 @@ class Custom:
 
 def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--duration", type=float, default=8.0, help="wall seconds")
+    ap.add_argument("--duration", type=finite_float, default=8.0, help="wall seconds")
     ap.add_argument("--summary", type=Path)
     ap.add_argument("--cmd-port", type=int, default=5555)
     ap.add_argument("--state-port", type=int, default=5556)
-    ap.add_argument("--connect-timeout-s", type=float, default=20.0, help="wait for the first LowState")
-    ap.add_argument("--state-timeout-s", type=float, default=0.5, help="abort on older LowState (<=0 off)")
+    ap.add_argument("--connect-timeout-s", type=finite_float, default=20.0, help="wait for the first LowState")
+    ap.add_argument("--state-timeout-s", type=finite_float, default=0.5, help="abort on older LowState (<=0 off)")
     ap.add_argument("--default-pose", default="legacy",
                     help="Stage-1 target: " + DEFAULT_POSE_CHOICES_HELP)
     return ap.parse_args(argv)
