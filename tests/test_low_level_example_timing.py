@@ -87,7 +87,7 @@ def test_nominal_run_writes_every_grid_slot(monkeypatch):
     assert error is None
     np.testing.assert_allclose([r["wall"] for r in log], np.arange(len(log)) * P, atol=1e-9)
     np.testing.assert_allclose([r["traj"] for r in log], (np.arange(len(log)) + 1) * P, atol=1e-9)
-    assert len(log) in (100, 101)  # accumulated 2 ms periods can end one period after 0.2 s
+    assert len(log) == 100
     assert c.skipped_slots == 0
     assert clock.t - 100.0 == pytest.approx(len(log) * P)
 
@@ -125,7 +125,7 @@ def test_stall_skips_missed_slots_and_keeps_trajectory_on_grid(monkeypatch, stal
     # Commands before the stall are unchanged; the last command and the end stay within the run duration.
     nominal = log[:at]
     assert [r["traj"] for r in nominal] == pytest.approx([(k + 1) * P for k in range(at)])
-    assert clock.t - 100.0 <= 0.5 + 2 * P
+    assert clock.t - 100.0 == pytest.approx(0.5, abs=1e-9)
     assert len(log) + skipped == pytest.approx((clock.t - 100.0) / P, abs=1e-6)
 
     # Stage 1 target corresponds to the reported trajectory time.
@@ -176,6 +176,79 @@ def test_stale_state_after_stall_still_aborts(monkeypatch):
     c, log, clock, error = run(monkeypatch, stalls={10: 0.6}, duration=1.0, fresh=False, state_timeout=0.5)
     assert error is not None and "old" in str(error)
     assert len(log) == 10
+
+
+@pytest.mark.parametrize("duration,expected", [
+    (0.001, 1), (0.002, 1), (0.003, 2), (0.2, 100), (1.0, 500),
+    (3.0, 1500), (3.001, 1501), (3.1, 1550), (8.0, 4000),
+])
+def test_duration_ends_on_exact_grid_slot(monkeypatch, duration, expected):
+    c, log, clock, error = run(monkeypatch, duration=duration)
+    assert error is None
+    assert len(log) == expected
+    assert c.skipped_slots == 0
+    assert [r["traj"] for r in log] == [(k + 1) * P for k in range(expected)]
+    grid = np.array([(k + 1) * P for k in range(expected)])
+    assert np.all(grid[:-1] < duration)
+    assert grid[-1] >= duration
+    assert c.time_ == expected * P
+    assert clock.t - 100.0 == pytest.approx(expected * P, abs=1e-8)
+    assert log[-1]["wall"] < duration
+
+
+def test_stage_transition_occurs_at_three_second_grid_slot(monkeypatch):
+    c, log, clock, error = run(monkeypatch, duration=3.004)
+    assert error is None and len(log) == 1502
+    assert log[1498]["traj"] == 1499 * P
+    assert log[1499]["traj"] == 3.0
+    assert len(c.errors) == 3  # grid times 3.000, 3.002 and 3.004 are in stage 2
+    wrist = ex.DropbearJointIndex.LeftWristRoll
+    assert log[1499]["wrist"] == pytest.approx(c.default[wrist], abs=1e-6)
+
+
+@pytest.mark.parametrize("duration", [3.0, 3.1, 8.0])
+def test_repeated_stalls_keep_exact_duration_and_grid(monkeypatch, duration):
+    c, log, clock, error = run(monkeypatch, stalls={100: 3.5 * P, 700: 2.5 * P, 1100: 5.5 * P},
+                               duration=duration)
+    expected = int(round(duration / P))
+    assert error is None
+    assert c.skipped_slots == 2 + 1 + 4
+    assert len(log) + c.skipped_slots == expected
+    assert c.time_ == expected * P
+    assert clock.t - 100.0 == pytest.approx(duration, abs=1e-8)
+    wall = np.array([r["wall"] for r in log])
+    traj = np.array([r["traj"] for r in log])
+    assert np.all(np.diff(wall) > 0.0)
+    assert np.all(np.diff(traj) > 0.0)
+    slots = np.rint(traj / P).astype(int)
+    assert [r["traj"] for r in log] == [int(k) * P for k in slots]
+    assert slots[-1] == expected
+    # Each immediate command after a stall is less than one period late; later commands return to the grid.
+    assert np.all((traj - P) - wall <= 1e-8)
+    assert np.all((traj - P) - wall > -P)
+    for i in (101, 701, 1101):
+        assert log[i]["traj"] - log[i]["wall"] == pytest.approx(P, abs=1e-8)
+
+
+@pytest.mark.parametrize("stall,written,skipped", [
+    (2.0, 1499, 1),   # resumes in the last slot, 1499
+    (3.0, 1498, 2),   # resumes exactly at the end, slot 1500
+    (10.5, 1498, 9),  # resumes past the end
+])
+def test_stall_at_exact_end_boundary(monkeypatch, stall, written, skipped):
+    c, log, clock, error = run(monkeypatch, stalls={1498: stall * P}, duration=3.0)
+    assert error is None
+    assert len(log) == written
+    assert c.skipped_slots == skipped
+
+
+def test_direct_write_still_advances_one_period(monkeypatch):
+    c, log, clock, error = run(monkeypatch, duration=0.002)
+    assert error is None and len(log) == 1
+    before = c.time_
+    c.LowCmdWrite()
+    assert c.time_ == before + P
+    assert len(log) == 2
 
 
 MS = 1_000_000

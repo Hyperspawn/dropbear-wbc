@@ -15,6 +15,8 @@ motion-mode field (knee kd 12 -> 5, else the HAL rejects every LowCmd); LowState
 Timing (item 534): the 2 ms loop uses ``WallSchedule``. A write that is one or more whole periods late skips the
 missed slots and stays on the original grid instead of sending catch-up commands back-to-back; the trajectory time
 follows the grid, so a stall does not change the duration of the move-in.
+Trajectory time and the end of the run are computed from the integer grid slot index (item 537), so a duration of
+N whole periods writes N commands when no slots are skipped.
 
 Default pose (item 377): ``--default-pose legacy`` (default, unchanged: sdk ``motors.DEFAULT_POS``, both hip rolls
 -0.1 rad = semantic L -5.9 / R -5.6 deg, mirror error 11.5 deg, item 370), ``calibration`` (repo calibration
@@ -125,22 +127,28 @@ class Custom:
         sched = WallSchedule(self.control_dt_, clock=time.perf_counter, sleep=time.sleep)
         slot = 0
         self.skipped_slots = 0
-        if self.time_ < self.total_:
+        active = self.time_ < self.total_
+        if active:
             sched.wait()  # grid slot 0: the first command is written immediately
-        while self.time_ < self.total_:
+        while active:
             age = time.perf_counter() - self.last_rx
             if self.state_timeout_s > 0 and age > self.state_timeout_s:
                 raise StateLost(f"LowState {age:.3f} s old (> {self.state_timeout_s} s) at t={self.time_:.3f} s")
-            self.LowCmdWrite()  # time_ of this command: (slot + 1) * control_dt_
+            self.LowCmdWrite(slot=slot)  # time_ of this command: (slot + 1) * control_dt_
             sched.wait(record=False)
             slot += 1 + sched.last_skip
             if sched.last_skip:
                 # The next command is written in a later grid slot: advance the trajectory to that slot.
                 self.time_ = slot * self.control_dt_
                 self.skipped_slots += sched.last_skip
+            # End from the integer grid index, without accumulating floating-point error (item 537).
+            active = (slot * self.control_dt_) < self.total_
 
-    def LowCmdWrite(self):
-        self.time_ += self.control_dt_
+    def LowCmdWrite(self, slot: int | None = None):
+        if slot is None:
+            self.time_ += self.control_dt_  # direct call: advance one period
+        else:
+            self.time_ = (slot + 1) * self.control_dt_
         if self.time_ < self.duration_:
             # [Stage 1]: move to the default posture
             ratio = np.clip(self.time_ / self.duration_, 0.0, 1.0)
