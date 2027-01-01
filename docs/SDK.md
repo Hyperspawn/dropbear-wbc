@@ -656,7 +656,7 @@ Port: `scripts/examples/dropbear_low_level_example.py`, run evidence in 8.4. Lin
 | `self.low_cmd.mode_pr = Mode.PR`, `self.low_cmd.mode_machine = self.mode_machine_`, waiting for `mode_machine` | delete | No PR/AB modes and no machine-type handshake. The parallel ankle is commanded in motor space (calf A/B). Pitch/roll goes through `SemanticMap`. |
 | `self.low_cmd.motor_cmd[i].mode / q / dq / tau / kp / kd = …` | identical | Unitree-style slot views |
 | `msg.motor_state[i].q`, `msg.imu_state.rpy` | identical (`motor_state` and `imu_state` aliases; arrays also at `msg.motor.q`, `msg.imu.rpy`) | |
-| `RecurrentThread(interval=0.002, target=self.LowCmdWrite)` | a 2 ms `perf_counter` loop (or any timer) | Pacing only |
+| `RecurrentThread(interval=0.002, target=self.LowCmdWrite)` | a 2 ms `perf_counter` loop paced by `deploy.rt.WallSchedule` | The trajectory time follows the 2 ms grid. A write one or more whole periods late skips the missed slots (counted in `summary.skipped_slots`) and continues on the grid, with no catch-up burst (item 534) |
 | `lowstate_subscriber.Init(self.LowStateHandler, 10)` | identical (`queue_len` ignored) | Handler thread with latest-message semantics |
 | Stage 1: ramp to the all-zero posture over 3 s | Stage 1: ramp to `motors.DEFAULT_POS` (legacy DROPBEAR_CFG init pose) over 3 s | Dropbear's default is not all-zero (knee cranks and elbows 0.3, calf A −0.2, hip −0.1) |
 | `self.first_state.wait(timeout=600)` (result ignored) | `--connect-timeout-s` (20 s): no LowState means exit without writing any command | Unitree's fall-through ramps from q0 = 0 at full kp (1.2 rad knee step at kp 200 from a crouch) |

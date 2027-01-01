@@ -12,6 +12,10 @@ Dropbear safety deltas vs Unitree (item 266): no command is written until a LowS
 motion-mode field (knee kd 12 -> 5, else the HAL rejects every LowCmd); LowState older than
 ``--state-timeout-s`` aborts; every exit path (end, abort, Ctrl-C, SIGTERM, SIGHUP) sends damping (kp 0).
 
+Timing (item 534): the 2 ms loop uses ``WallSchedule``. A write that is one or more whole periods late skips the
+missed slots and stays on the original grid instead of sending catch-up commands back-to-back; the trajectory time
+follows the grid, so a stall does not change the duration of the move-in.
+
 Default pose (item 377): ``--default-pose legacy`` (default, unchanged: sdk ``motors.DEFAULT_POS``, both hip rolls
 -0.1 rad = semantic L -5.9 / R -5.6 deg, mirror error 11.5 deg, item 370), ``calibration`` (repo calibration
 ``standing_motor_pos``) or a semantic calibration JSON path. The pose is mirror-checked before anything is
@@ -41,6 +45,7 @@ from dropbear_wbc.deploy.config import default_pose_record as _default_pose_reco
 from dropbear_wbc.deploy.config import default_pose_symmetry as _default_pose_symmetry  # noqa: E402
 from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_kp  # noqa: E402
 from dropbear_wbc.deploy.config import resolve_default_pose as _resolve_default_pose  # noqa: E402
+from dropbear_wbc.deploy.rt import WallSchedule  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import install_stop_handler, write_damping_burst  # noqa: E402
@@ -86,6 +91,7 @@ class Custom:
         self.state_timeout_s = state_timeout_s  # <= 0 disables
         self.last_rx = 0.0
         self.time_ = 0.0
+        self.skipped_slots = 0
         self.control_dt_ = 0.002  # [2 ms]
         self.duration_ = 3.0  # [3 s]
         self.total_ = duration
@@ -116,14 +122,22 @@ class Custom:
     def Start(self):
         if not self.first_state.wait(timeout=self.connect_timeout_s):
             raise StateLost(f"no LowState within {self.connect_timeout_s} s; no command was written")
-        next_t = time.perf_counter()
+        sched = WallSchedule(self.control_dt_, clock=time.perf_counter, sleep=time.sleep)
+        slot = 0
+        self.skipped_slots = 0
+        if self.time_ < self.total_:
+            sched.wait()  # grid slot 0: the first command is written immediately
         while self.time_ < self.total_:
             age = time.perf_counter() - self.last_rx
             if self.state_timeout_s > 0 and age > self.state_timeout_s:
                 raise StateLost(f"LowState {age:.3f} s old (> {self.state_timeout_s} s) at t={self.time_:.3f} s")
-            self.LowCmdWrite()
-            next_t += self.control_dt_
-            time.sleep(max(0.0, next_t - time.perf_counter()))
+            self.LowCmdWrite()  # time_ of this command: (slot + 1) * control_dt_
+            sched.wait(record=False)
+            slot += 1 + sched.last_skip
+            if sched.last_skip:
+                # The next command is written in a later grid slot: advance the trajectory to that slot.
+                self.time_ = slot * self.control_dt_
+                self.skipped_slots += sched.last_skip
 
     def LowCmdWrite(self):
         self.time_ += self.control_dt_
@@ -206,6 +220,7 @@ if __name__ == "__main__":
                "stage2_max_abs_err_rad_max": float(e.max()) if len(e) else None,
                "published": custom.lowcmd_publisher_.stats, "received": custom.lowstate_subscriber.stats,
                "default_pose": dict(default_pose_info, commanded_sdk=custom.default.tolist()),
+               "skipped_slots": custom.skipped_slots,
                "cmd_rejects": custom.reject_display.summary(),
                "cmd_decode_drops": custom.reject_display.decode_drops.summary()}
     print(json.dumps(summary))
