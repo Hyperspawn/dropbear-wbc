@@ -48,6 +48,7 @@ from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_k
 from dropbear_wbc.deploy.rt import WallSchedule  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
+from dropbear_wbc.sdk.finite_guard import transport_finite_summary  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
@@ -655,6 +656,9 @@ def main(argv=None) -> int:
             "device": {"name": dev.name, **({"xr_counts": dev.counts, "url": dev.url} if isinstance(dev, VuerXRSource)
                                             else {})},
         })
+        finite = transport_finite_summary(pub, sub)  # item 541, also for aborted runs
+        if finite is not None:
+            summary["transport_finite"] = finite
         summary["cmd_rejects"] = reject_display.summary()
         summary["cmd_decode_drops"] = reject_display.decode_drops.summary()
         if rec is not None and len(rec):
@@ -708,6 +712,9 @@ def main(argv=None) -> int:
                     c.Close()
             except Exception:  # noqa: BLE001
                 pass
+    finite = transport_finite_summary(pub, sub)  # item 541, also for aborted runs
+    if finite is not None:
+        summary["transport_finite"] = finite
     summary["cmd_rejects"] = reject_display.summary()
     summary["cmd_decode_drops"] = reject_display.decode_drops.summary()
     print(f"[teleop] {reject_display.text()}", flush=True)

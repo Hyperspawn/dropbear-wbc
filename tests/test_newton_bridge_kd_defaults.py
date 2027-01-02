@@ -196,7 +196,12 @@ def run_bridge(tmp_path, monkeypatch, bridge_args, cmds, duration=0.6, gap_s=0.0
                     assert time.monotonic() < deadline, f"bridge did not receive LowCmd {i + 1}"
                     # PUB/SUB slow joiner and conflated transport: retry until this exact command is read.
                     # Serialize with the bridge's receipt so a retry cannot overlap the next command.
-                    pub.Write(cmd)
+                    if any(not np.isfinite(getattr(cmd.motor, f)).all() for f in ("q", "dq", "tau", "kp", "kd")):
+                        # Item 541: ChannelPublisher replaces non-finite commands. Send raw bytes here, as an older or
+                        # non-conforming client would, to keep testing the robot side's own rejection.
+                        pub._pub.publish(cmd.to_bytes())
+                    else:
+                        pub.Write(cmd)
                     sends[i] += 1
                     cond.notify_all()
                     retry = min(deadline, time.monotonic() + 0.05)

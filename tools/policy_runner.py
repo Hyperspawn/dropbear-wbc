@@ -67,6 +67,7 @@ from dropbear_wbc.deploy.fsm import DeployController, FsmState  # noqa: E402
 from dropbear_wbc.deploy.rt import WallSchedule, apply_rt  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
+from dropbear_wbc.sdk.finite_guard import transport_finite_summary  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdDecodeDropsDisplay, CmdRejectMonitor, reason_name  # noqa: E402
@@ -967,6 +968,9 @@ def main(argv=None) -> int:
             except Exception:  # noqa: BLE001
                 summary["abort_damping_sent"] = False
     finally:
+        finite = transport_finite_summary(pub, sub)  # item 541, also for aborted runs
+        if finite is not None:
+            summary["transport_finite"] = finite
         summary["cmd_rejects"] = reject_monitor.summary()
         summary["cmd_decode_drops"] = decode_drops.summary()
         summary["stop"] = stop.to_dict() | {"cause": stop.cause or ("error" if "error" in summary else None)}

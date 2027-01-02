@@ -915,6 +915,23 @@ needs these details to interoperate. They are additive; nothing above changes.
   - Optional provenance: `task`, `usd_sha256`, `run_path`.
   - BeyondMimic ONNX metadata (`attach_onnx_metadata`) fills any key the sidecar omits.
 
+- *Item 541, client publish finite check:* `ChannelPublisher.Write()` checks every `q`, `dq`, `tau`, `kp` and `kd`
+  in `LowCmd.motor` and the optional `neck` block before sending. If any value is NaN or +-inf, it sends a whole-frame
+  damping command instead: `kp = dq = tau = 0`, `kd = motors.DEFAULT_KD_MOTION_MODE` (6.9), finite `q` kept and
+  non-finite `q` set to 0. `tick` and `stamp_ns` are preserved; motors with `mode = 0` stay disabled. The neck block is
+  omitted, so the robot side keeps its current neck targets. The caller's arrays are not modified.
+  `ChannelPublisher.stats["nonfinite_commands"]` counts replaced Write calls, including ones the socket later drops.
+  The replacement is per frame and does not latch: the next finite command is sent unchanged. The robot receives the
+  damping frame as an accepted command, so it feeds the watchdog and does not trigger `HalLowCmdWatchdog`'s
+  `non_finite_lowcmd` abort. Robot-side rejection remains for other clients; raw `ZmqPublisher` and serialization
+  (`LowCmd.to_bytes()`) are unchanged.
+  `ChannelSubscriber` counts decoded LowState frames with any non-finite motor, neck, IMU or simulation value in
+  `stats["nonfinite_states"]` and delivers them unchanged to the consumer. Each frame is counted once, in polling and
+  handler modes. The counters persist after Close(); `nonfinite_diagnostics()` gives fields and the latest affected tick.
+  `tools/policy_runner.py` and `tools/teleop_arm.py` write these details to `summary["transport_finite"]`, also when the
+  run aborts; their `publisher` / `subscriber` stats and the low-level example's `published` / `received` stats include
+  the counters. Wire format and schema are unchanged.
+
 ### 6.2 Control-loop timing on the robot computer (item 292)
 
 - `policy_runner --clock wall` runs on a fixed 20 ms grid (`dropbear_wbc.deploy.rt.WallSchedule`). A step that starts

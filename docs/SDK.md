@@ -174,6 +174,8 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 - **Effort clipping** per motor (table 3.4). The neck uses its own PD at the commanded or initial targets.
 - **Runner exit.** The runner sends a damping LowCmd (`kp = 0`, `kd = passive_kd`) on exit, like Unitree's deploy `Passive`.
 
+- **Client finite check (item 541).** `ChannelPublisher.Write()` replaces a LowCmd containing any non-finite motor or neck value with whole-body damping (`kp = dq = tau = 0`, `kd = motors.DEFAULT_KD_MOTION_MODE`; neck block omitted) and prints a rate-limited warning to stderr. `publisher.stats["nonfinite_commands"]` counts these replacements. `ChannelSubscriber.stats["nonfinite_states"]` counts incoming non-finite LowState frames, which are still delivered unchanged. See CONTRACTS 6.1.
+
 ## 5. Newton bridge (`tools/newton_bridge.py`)
 
 ### 5.1 Plant

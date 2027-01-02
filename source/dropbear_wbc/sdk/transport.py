@@ -31,13 +31,15 @@ an import change::
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Generic, TypeVar
+from typing import Any, Callable, Generic, TypeVar
 
 import zmq
 
+from .finite_guard import damping_for_nonfinite, nonfinite_command_fields, nonfinite_state_counts
 from .types import CmdDecodeDrops, CrcError, LowCmd, LowState
 
 LOWCMD = "rt/lowcmd"
@@ -217,23 +219,60 @@ class ChannelPublisher(Generic[M]):
         self._endpoints = endpoints or _FACTORY.endpoints
         self._role = role or _FACTORY.role
         self._pub: ZmqPublisher | None = None
+        if msg_type is LowCmd:
+            self.nonfinite_commands = 0
+            self._nonfinite_fields: dict[str, int] = {}
+            self._last_nonfinite: dict[str, Any] | None = None
 
     def Init(self) -> None:
         # The robot side publishes state; a client publishes commands. Robot side binds.
         self._pub = ZmqPublisher(self._endpoints.for_channel(self.name), self.name, bind=self._role == "robot")
 
     def Write(self, msg: M, timeout: float | None = None) -> bool:
-        """Serialize (fills ``crc``; sets ``stamp_ns`` if 0) and send without blocking."""
+        """Serialize (fills ``crc``; sets ``stamp_ns`` if 0) and send without blocking.
+
+        A LowCmd with any non-finite q, dq, tau, kp or kd (body or neck) is replaced by a whole-frame damping
+        command (item 541). The caller's arrays are not changed. The next finite command is sent unchanged.
+        """
         del timeout
         if self._pub is None:
             raise RuntimeError("ChannelPublisher.Init() was not called")
         if not msg.stamp_ns:
             msg.stamp_ns = time.perf_counter_ns()
+        if isinstance(msg, LowCmd):
+            msg.validate()
+            bad = nonfinite_command_fields(msg)
+            if bad:
+                safe = damping_for_nonfinite(msg)
+                payload = safe.to_bytes()
+                self.nonfinite_commands += 1
+                for f in bad:
+                    self._nonfinite_fields[f] = self._nonfinite_fields.get(f, 0) + 1
+                self._last_nonfinite = {"tick": int(msg.tick), "fields": list(bad)}
+                sent = self._pub.publish(payload)
+                # First warning, then at powers of two: a persistent fault must not flood the control loop.
+                n = self.nonfinite_commands
+                if n & (n - 1) == 0:
+                    try:
+                        print(f"[sdk] WARNING: LowCmd tick {int(msg.tick)} has non-finite {', '.join(bad)}; "
+                              f"replaced with damping ({n} so far)", file=sys.stderr, flush=True)
+                    except Exception:  # noqa: BLE001 - a closed stderr must not turn a sent damping frame into an error
+                        pass
+                return sent
         return self._pub.publish(msg.to_bytes())
+
+    def nonfinite_diagnostics(self) -> dict[str, Any]:
+        """Details of the LowCmds replaced with damping; survives Close()."""
+        last = getattr(self, "_last_nonfinite", None)
+        return {"fields": dict(getattr(self, "_nonfinite_fields", {})),
+                "last": None if last is None else {"tick": last["tick"], "fields": list(last["fields"])}}
 
     @property
     def stats(self) -> dict[str, int]:
-        return {"sent": self._pub.sent if self._pub else 0, "dropped": self._pub.dropped if self._pub else 0}
+        s = {"sent": self._pub.sent if self._pub else 0, "dropped": self._pub.dropped if self._pub else 0}
+        if self.msg_type is LowCmd:
+            s["nonfinite_commands"] = self.nonfinite_commands
+        return s
 
     def Close(self) -> None:
         if self._pub is not None:
@@ -263,6 +302,10 @@ class ChannelSubscriber(Generic[M]):
         self._latest: M | None = None
         self.decode_errors = 0
         self.crc_errors = 0
+        if msg_type is LowState:
+            self.nonfinite_states = 0
+            self._nonfinite_fields: dict[str, int] = {}
+            self._last_nonfinite: dict[str, Any] | None = None
 
     def Init(self, handler: Callable[[M], None] | None = None, queue_len: int = 0) -> None:
         """Open the socket; with ``handler``, start a daemon thread that calls it per newest message."""
@@ -276,12 +319,32 @@ class ChannelSubscriber(Generic[M]):
 
     def _decode(self, payload: bytes) -> M | None:
         try:
-            return self.msg_type.from_bytes(payload)
+            msg = self.msg_type.from_bytes(payload)
         except CrcError:
             self.crc_errors += 1
+            return None
         except Exception:  # noqa: BLE001 - malformed input must not kill the subscriber
             self.decode_errors += 1
-        return None
+            return None
+        if isinstance(msg, LowState):
+            try:
+                counts = nonfinite_state_counts(msg)
+                if counts:
+                    with self._lock:
+                        self.nonfinite_states += 1
+                        for f, n in counts.items():
+                            self._nonfinite_fields[f] = self._nonfinite_fields.get(f, 0) + 1
+                        self._last_nonfinite = {"tick": int(msg.tick), "values": dict(counts)}
+            except Exception:  # noqa: BLE001 - diagnostics only: still deliver the state unchanged
+                pass
+        return msg
+
+    def nonfinite_diagnostics(self) -> dict[str, Any]:
+        """Incoming LowState diagnostics: frames per field and the most recent non-finite frame."""
+        with self._lock:
+            last = getattr(self, "_last_nonfinite", None)
+            return {"fields": dict(getattr(self, "_nonfinite_fields", {})),
+                    "last": None if last is None else {"tick": last["tick"], "values": dict(last["values"])}}
 
     def _loop(self) -> None:
         assert self._sub is not None and self._handler is not None
@@ -320,8 +383,11 @@ class ChannelSubscriber(Generic[M]):
     @property
     def stats(self) -> dict[str, int]:
         s = self._sub
-        return {"received": s.received if s else 0, "skipped": s.skipped if s else 0,
-                "decode_errors": self.decode_errors, "crc_errors": self.crc_errors}
+        out = {"received": s.received if s else 0, "skipped": s.skipped if s else 0,
+               "decode_errors": self.decode_errors, "crc_errors": self.crc_errors}
+        if self.msg_type is LowState:
+            out["nonfinite_states"] = self.nonfinite_states
+        return out
 
     def Close(self) -> None:
         self._running = False
