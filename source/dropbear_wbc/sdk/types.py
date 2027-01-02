@@ -1000,6 +1000,7 @@ class LowCmd:
         motor: 22 body-motor commands in motor-contract order.
         neck: optional 6 neck lead-screw commands (SDK slots 22-27); ``None`` keeps
             the robot side's current neck targets.
+        nonfinite_abort: True on damping frames sent by a latched publisher (item 543).
         crc: CRC32 filled by :meth:`to_bytes` and checked by :meth:`from_bytes`.
     """
 
@@ -1008,6 +1009,7 @@ class LowCmd:
     motor: MotorCmdBlock = field(default_factory=lambda: MotorCmdBlock.zeros(NUM_MOTORS))
     neck: MotorCmdBlock | None = None
     crc: int = 0
+    nonfinite_abort: bool = False
 
     @property
     def motor_cmd(self) -> MotorCmdBlock:
@@ -1022,11 +1024,15 @@ class LowCmd:
         self.motor.validate(NUM_MOTORS, "motor")
         if self.neck is not None:
             self.neck.validate(NUM_NECK, "neck")
+        if not isinstance(self.nonfinite_abort, (bool, np.bool_)):
+            raise ValueError("LowCmd.nonfinite_abort: expected bool")
 
     def _canonical(self) -> bytes:
         parts = [_header(self.tick, self.stamp_ns), self.motor._canonical()]
         if self.neck is not None:
             parts.append(self.neck._canonical())
+        if self.nonfinite_abort:
+            parts.append(b"nonfinite_abort\x01")
         return b"".join(parts)
 
     def compute_crc(self) -> int:
@@ -1040,6 +1046,7 @@ class LowCmd:
             "schema": SCHEMA, "type": "LowCmd", "tick": int(self.tick) & 0xFFFFFFFF,
             "stamp_ns": int(self.stamp_ns), "motor": self.motor.to_wire(),
             "neck": None if self.neck is None else self.neck.to_wire(), "crc": self.crc,
+            **({"nonfinite_abort": True} if self.nonfinite_abort else {}),
         }, use_bin_type=True)
 
     @classmethod
@@ -1047,10 +1054,13 @@ class LowCmd:
         """Decode msgpack; raise ``ValueError`` on malformed data and :class:`CrcError` on CRC mismatch."""
         d = _check_envelope(msgpack.unpackb(data, raw=False), "LowCmd")
         neck = d.get("neck")
+        abort = d.get("nonfinite_abort", False)
+        if not isinstance(abort, bool):
+            raise ValueError("LowCmd.nonfinite_abort: expected bool")
         msg = cls(tick=int(d["tick"]), stamp_ns=int(d["stamp_ns"]),
                   motor=MotorCmdBlock.from_wire(d["motor"], NUM_MOTORS, "motor"),
                   neck=None if neck is None else MotorCmdBlock.from_wire(neck, NUM_NECK, "neck"),
-                  crc=int(d["crc"]))
+                  crc=int(d["crc"]), nonfinite_abort=abort)
         if verify_crc and msg.compute_crc() != msg.crc:
             raise CrcError(f"LowCmd CRC mismatch: got {msg.crc:#010x}, computed {msg.compute_crc():#010x}")
         return msg

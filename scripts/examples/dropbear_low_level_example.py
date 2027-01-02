@@ -51,6 +51,7 @@ from dropbear_wbc.deploy.rt import WallSchedule  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
+from dropbear_wbc.sdk.finite_guard import command_abort_count, nonfinite_command_fields  # noqa: E402
 from dropbear_wbc.sdk.signals import install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber  # noqa: E402
 from dropbear_wbc.sdk.types import LowCmd, LowState  # noqa: E402
@@ -76,6 +77,10 @@ def default_pose_symmetry(pose, calibration: Path, source: str) -> dict | None:
 
 class StateLost(RuntimeError):
     """No LowState at start, or LowState went stale mid-run."""
+
+
+class NonfiniteCommandAborted(RuntimeError):
+    """A non-finite LowCmd latched the example in PASSIVE until an explicit re-arm (item 543)."""
 
 
 class DropbearJointIndex:
@@ -106,6 +111,9 @@ class Custom:
         self.first_state = threading.Event()
         self.reject_display = CmdRejectDisplay("example", stderr=True)  # item 522
         self.errors: list[float] = []
+        self.state = "passive"  # passive | active
+        self.command_fault = False
+        self._aborts_seen = 0
         self.q0 = np.zeros(NUM_MOTOR)
         self.default = np.asarray(motors.DEFAULT_POS if default_pose is None else default_pose, dtype=float).copy()
         if self.default.shape != (NUM_MOTOR,) or not np.all(np.isfinite(self.default)):
@@ -126,6 +134,8 @@ class Custom:
             self.first_state.set()
 
     def Start(self):
+        if self.command_fault:
+            raise NonfiniteCommandAborted("non-finite LowCmd latched; call Custom.rearm() with a fresh LowState")
         if not self.first_state.wait(timeout=self.connect_timeout_s):
             raise StateLost(f"no LowState within {self.connect_timeout_s} s; no command was written")
         sched = WallSchedule(self.control_dt_, clock=time.perf_counter, sleep=time.sleep)
@@ -148,7 +158,35 @@ class Custom:
             # End from the integer grid index, without accumulating floating-point error (item 537).
             active = (slot * self.control_dt_) < self.total_
 
+    def rearm(self) -> None:
+        '''Explicit re-arm: restart the normal 3 s Stage-1 ramp from the current measured position (item 543).'''
+        if not self.command_fault:
+            raise RuntimeError("example is not latched")
+        st = self.low_state
+        if st is None:
+            raise StateLost("no LowState for re-arm")
+        age = time.perf_counter() - self.last_rx
+        if self.state_timeout_s > 0 and age > self.state_timeout_s:
+            raise StateLost(f"LowState {age:.3f} s old (> {self.state_timeout_s} s); re-arm refused")
+        q = st.motor.q.astype(float).copy()
+        if not np.all(np.isfinite(q)):
+            raise ValueError("re-arm needs finite measured motor positions")
+        pub = self.lowcmd_publisher_
+        if getattr(pub, "nonfinite_latched", False) is True:
+            pub._rearm(st, ramp_s=self.duration_, controller_ramp=True)  # Stage 1 below performs the normal ramp
+        self.q0 = q
+        self.time_ = 0.0
+        self.low_cmd = LowCmd()
+        self._aborts_seen = command_abort_count(pub)
+        self.command_fault = False
+        self.state = "passive"
+
     def LowCmdWrite(self, slot: int | None = None):
+        pub = self.lowcmd_publisher_
+        if self.command_fault or command_abort_count(pub) > self._aborts_seen:
+            self.command_fault = True
+            self.state = "passive"
+            raise NonfiniteCommandAborted("non-finite LowCmd latched; call Custom.rearm() with a fresh LowState")
         if slot is None:
             self.time_ += self.control_dt_  # direct call: advance one period
         else:
@@ -177,6 +215,13 @@ class Custom:
         self.low_cmd.tick = self.low_state.tick if self.low_state is not None else 0
         self.low_cmd.stamp_ns = 0  # let Write() stamp it
         self.lowcmd_publisher_.Write(self.low_cmd)  # CRC is filled by Write()
+        fault = command_abort_count(pub) > self._aborts_seen or bool(nonfinite_command_fields(self.low_cmd))
+        if fault:
+            self.command_fault = True
+            self.state = "passive"
+            raise NonfiniteCommandAborted(
+                f"non-finite LowCmd at t={self.time_:.3f} s -> passive; explicit re-arm required")
+        self.state = "active"
 
     def Damp(self) -> bool:
         """Leave the robot in damping (kp 0, passive kd) at the last measured position. Best effort."""
@@ -223,12 +268,19 @@ if __name__ == "__main__":
     install_stop_handler()  # item 268: SIGTERM/SIGHUP raise KeyboardInterrupt too, so the damping finally runs
     try:
         custom.Start()
-    except (StateLost, KeyboardInterrupt) as exc:
+    except (StateLost, NonfiniteCommandAborted, KeyboardInterrupt) as exc:
         error, rc = f"{type(exc).__name__}: {exc}", 1
     finally:
         damped = custom.Damp()
+        if command_abort_count(custom.lowcmd_publisher_) > custom._aborts_seen or custom.command_fault:
+            custom.command_fault = True
+            custom.state = "passive"
+            error = error or "NonfiniteCommandAborted: non-finite LowCmd -> passive; explicit re-arm required"
+            rc = 1
     e = np.asarray(custom.errors)
-    summary = {"rc": rc, "error": error, "damping_sent": damped,"stage2_samples": len(e), "stage2_max_abs_err_rad_p50": float(np.median(e)) if len(e) else None,
+    summary = {"rc": rc, "error": error,
+               "status": "tripped" if custom.command_fault else ("aborted" if rc else "executed"),
+               "final_state": "passive", "damping_sent": damped,"stage2_samples": len(e), "stage2_max_abs_err_rad_p50": float(np.median(e)) if len(e) else None,
                "stage2_max_abs_err_rad_max": float(e.max()) if len(e) else None,
                "published": custom.lowcmd_publisher_.stats, "received": custom.lowstate_subscriber.stats,
                "default_pose": dict(default_pose_info, commanded_sdk=custom.default.tolist()),

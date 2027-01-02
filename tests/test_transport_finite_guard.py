@@ -122,18 +122,24 @@ def test_nonfinite_field_replaces_whole_frame(pub, capsys, field, block, bad):
         "last": {"tick": 5, "fields": [f"{block}.{field}"]},
     }
     assert f"{block}.{field}" in capsys.readouterr().err
-    assert HalLowCmdWatchdog().on_lowcmd(got, 1000)
+    wd = HalLowCmdWatchdog()
+    assert not wd.on_lowcmd(got, 1000)
+    assert wd.trip_reason == "non_finite_lowcmd"
 
 
 @pytest.mark.parametrize("neck", [False, True])
-def test_finite_command_is_byte_identical_and_next_finite_command_passes(pub, neck):
+def test_finite_command_is_byte_identical_and_stays_damped_after_fault(pub, neck):
     bad = active(neck=neck)
     bad.motor.tau[0] = np.nan
     pub.Write(bad)
     good = active(tick=6, neck=neck)
     expected = LowCmd.from_bytes(good.to_bytes()).to_bytes()
     assert pub.Write(good)
-    assert pub._pub.frames[-1] == expected
+    assert_damping(LowCmd.from_bytes(pub._pub.frames[-1]), good)
+    fresh = ChannelPublisher(LOWCMD, LowCmd)
+    fresh._pub = Wire()
+    assert fresh.Write(good)
+    assert fresh._pub.frames[-1] == expected
     assert pub.stats["nonfinite_commands"] == 1
 
 

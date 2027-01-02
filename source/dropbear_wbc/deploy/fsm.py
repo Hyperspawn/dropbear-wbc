@@ -534,6 +534,66 @@ class DeployController:
             return None
         return reason
 
+    def trip_nonfinite_command(self, low_state: LowState, t: float) -> str:
+        """Latch PASSIVE because the publisher replaced a non-finite LowCmd (item 543)."""
+        prev = self.state.value
+        reason = "non_finite_lowcmd"
+        if self.latched is None:
+            self._trip_arm_nonce = None if low_state.arm is None else int(low_state.arm.nonce)
+            self.latched = {"t": t, "tick": int(low_state.tick), "from": prev, "reason": reason,
+                            "arm_nonce": self._trip_arm_nonce}
+            self.trips.append(dict(self.latched))
+            self._disarm_seen = False
+            self._refusal_key = None
+        self.state = FsmState.PASSIVE
+        self._t_active = None
+        tr = f"{prev}->passive({reason})"
+        self._pending.append(tr)
+        return tr
+
+    def rearm_nonfinite_command(self, pub, low_state: LowState, t: float) -> bool:
+        """Explicit re-arm after a non-finite command: enter MOVE_TO_DEFAULT from the measured pose (item 543).
+
+        Another FSM latch (motor mode, arm lost) still needs :meth:`request_rearm`. A refused entry keeps both latches.
+        """
+        from ..sdk.finite_guard import RearmRamp
+
+        if self.state != FsmState.PASSIVE or not getattr(pub, "nonfinite_latched", False):
+            return False
+        if self.latched is not None and self.latched.get("reason") != "non_finite_lowcmd":
+            return False
+        ramp_s = max(float(self.cfg.fsm.move_to_default_s), 1e-6)
+        try:
+            RearmRamp(low_state, ramp_s)
+        except ValueError:
+            return False
+        fault, _ = self.observe_imu(low_state, t)
+        if fault is None:
+            fault, _, _ = self.observe_state(low_state, t)
+        if fault is None and self._tilted(low_state) is not None:
+            fault = "bad_orientation"
+        if fault is not None:
+            self._pending.append(f"passive->rearm refused({fault})")
+            return False
+        latch = self.latched
+        self.latched = None
+        try:
+            ok = self.request(FsmState.MOVE_TO_DEFAULT, low_state, t)
+        except BaseException:
+            self.latched = latch
+            raise
+        if not ok:
+            self.latched = latch
+            return False
+        try:
+            pub._rearm(low_state, ramp_s=ramp_s, controller_ramp=True)  # this FSM performs the normal ramp
+        except BaseException:
+            self.state = FsmState.PASSIVE
+            self.latched = latch
+            raise
+        self.clear_latch()
+        return True
+
     # ------------------------------------------------------------------ transitions
 
     def _log_refusal(self, t: float, rec: dict) -> None:

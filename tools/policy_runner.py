@@ -67,7 +67,7 @@ from dropbear_wbc.deploy.fsm import DeployController, FsmState  # noqa: E402
 from dropbear_wbc.deploy.rt import WallSchedule, apply_rt  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
-from dropbear_wbc.sdk.finite_guard import transport_finite_summary  # noqa: E402
+from dropbear_wbc.sdk.finite_guard import command_abort_count, transport_finite_summary  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdDecodeDropsDisplay, CmdRejectMonitor, reason_name  # noqa: E402
@@ -688,6 +688,18 @@ def main(argv=None) -> int:
         if args.rearm_file is not None and _take_rearm_request(args.rearm_file) is not None:
             print(f"[runner] ignored a re-arm request present at start-up ({args.rearm_file})", flush=True)
         stamp_fallback = None  # item 281: first frame whose stamp stopped being a same-host perf_counter stamp
+        command_tripped = False
+
+        def trip_published_command() -> None:
+            nonlocal command_tripped
+            tc = ctrl_time(st)
+            tr = ctrl.trip_nonfinite_command(st, tc)
+            ctrl._pending.pop()  # recorded here; the runner exits without another controller step
+            transitions.append({"t": tc, "tick": st.tick, "transition": tr})
+            command_tripped = True
+            print(f"[runner] FAIL: t={tc:6.3f}s {tr}; publisher stays in damping until an explicit re-arm",
+                  flush=True)
+
         while not stop.flag:
             # ---- acquire the state for this step
             if args.clock == "sim":
@@ -711,6 +723,9 @@ def main(argv=None) -> int:
                         pub.Write(last_cmd)
                         last_pub = time.perf_counter()
                         keepalives += 1
+                        if command_abort_count(pub):
+                            trip_published_command()
+                            break
             else:
                 # Item 292: a step that starts a full period late skips the missed slots (no back-to-back catch-up
                 # commands from the same LowState) and every late step is counted in summary["loop_timing"].
@@ -722,6 +737,8 @@ def main(argv=None) -> int:
                     st, last_rx = new, time.perf_counter()
                 elif time.perf_counter() - last_rx > args.state_timeout_s:
                     raise TimeoutError(f"LowState stopped for {args.state_timeout_s} s")
+            if command_tripped:
+                break
             t_rx_ns = time.perf_counter_ns()
             age_s = (t_rx_ns - st.stamp_ns) * 1e-9 if (stamp_age and st.stamp_ns) else None
             t = ctrl_time(st)
@@ -791,6 +808,12 @@ def main(argv=None) -> int:
             cmd, info = ctrl.step(st, t, state_age_s=age_s)
             pub.Write(cmd)
             last_cmd, last_pub = cmd, time.perf_counter()
+            if command_abort_count(pub):
+                for tr in info.transitions:
+                    transitions.append({"t": t, "tick": st.tick, "transition": tr})
+                steps += 1
+                trip_published_command()
+                break
             compute_ms.append((time.perf_counter() - a) * 1e3)
             # Item 283: only a same-host stamp is an age. A foreign / placeholder stamp (fallback, first-frame warning,
             # --cross-host) read as hours of "age" and polluted the steps log and the summary percentiles.
@@ -859,6 +882,9 @@ def main(argv=None) -> int:
         exit_cmd.motor = MotorCmdBlock.from_arrays(motors.NUM_MOTORS, q=st.motor.q, kp=0.0, kd=cfg.fsm.passive_kd)
         summary["exit_damping_frames"] = write_damping_burst(pub, exit_cmd)  # item 478: ~100 ms burst, not 1 frame
 
+        if command_abort_count(pub) and not command_tripped:  # non-finite exit damping command
+            trip_published_command()
+
         wall = np.diff(wall_steps)
         herr = np.asarray(hold_err)
         tracking = None
@@ -883,6 +909,8 @@ def main(argv=None) -> int:
             sched_fail.append(f"policy at {policy_at:.3f} s: never accepted after {policy_attempts} attempts")
         if status == "executed" and sched_fail:
             status = "failed"
+        if command_abort_count(pub):
+            status = "tripped"
         summary.update({
             "status": status, "steps": steps, "controller_time_s": ctrl_time(st),
             "motor_mode_max": motor_mode_max,
@@ -968,6 +996,14 @@ def main(argv=None) -> int:
             except Exception:  # noqa: BLE001
                 summary["abort_damping_sent"] = False
     finally:
+        if command_abort_count(pub):
+            c, st_f, time_f = locals().get("ctrl"), locals().get("st"), locals().get("ctrl_time")
+            if c is not None and c.latched is None and st_f is not None and time_f is not None:
+                # The abort path's exit damping command was itself non-finite.
+                c.trip_nonfinite_command(st_f, time_f(st_f))
+            if c is not None:
+                summary["final_fsm"] = c.state.value
+            summary["status"] = "tripped"
         finite = transport_finite_summary(pub, sub)  # item 541, also for aborted runs
         if finite is not None:
             summary["transport_finite"] = finite

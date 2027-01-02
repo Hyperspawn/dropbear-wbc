@@ -174,7 +174,7 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 - **Effort clipping** per motor (table 3.4). The neck uses its own PD at the commanded or initial targets.
 - **Runner exit.** The runner sends a damping LowCmd (`kp = 0`, `kd = passive_kd`) on exit, like Unitree's deploy `Passive`.
 
-- **Client finite check (item 541).** `ChannelPublisher.Write()` replaces a LowCmd containing any non-finite motor or neck value with whole-body damping (`kp = dq = tau = 0`, `kd = motors.DEFAULT_KD_MOTION_MODE`; neck block omitted) and prints a rate-limited warning to stderr. `publisher.stats["nonfinite_commands"]` counts these replacements. `ChannelSubscriber.stats["nonfinite_states"]` counts incoming non-finite LowState frames, which are still delivered unchanged. See CONTRACTS 6.1.
+- **Client finite check (item 541).** `ChannelPublisher.Write()` replaces a LowCmd containing any non-finite motor or neck value with whole-body damping (`kp = dq = tau = 0`, `kd = motors.DEFAULT_KD_MOTION_MODE`; neck block omitted) and prints a rate-limited warning to stderr. `publisher.stats["nonfinite_commands"]` counts these replacements. `ChannelSubscriber.stats["nonfinite_states"]` counts incoming non-finite LowState frames, which are still delivered unchanged. See CONTRACTS 6.1. Since item 543 the publisher stays in damping after the first such frame, and policy_runner, teleop_arm and the low-level example stop in passive with return code 1. Resume with `ChannelPublisher.Rearm(state)` or the controller's re-arm method; active control restarts with a ramp.
 
 ## 5. Newton bridge (`tools/newton_bridge.py`)
 

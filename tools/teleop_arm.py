@@ -48,7 +48,7 @@ from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_k
 from dropbear_wbc.deploy.rt import WallSchedule  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
 from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
-from dropbear_wbc.sdk.finite_guard import transport_finite_summary  # noqa: E402
+from dropbear_wbc.sdk.finite_guard import command_abort_count, transport_finite_summary  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
@@ -339,6 +339,15 @@ def same_host_age_ms(t_rx_ns: int, stamp_ns: int) -> float:
 
 
 # ------------------------------------------------------------------------------------------------ main
+def rearm_nonfinite_command(pub, st: LowState, *, move_in_s: float = 2.0) -> None:
+    """Explicit re-arm of a teleop publisher after a non-finite command (item 543).
+
+    Resumes with a ramp from the measured pose over move_in_s (default: the normal --move-in-s). A new teleop run
+    already starts with its own move_in -> settle -> teleop sequence.
+    """
+    pub.Rearm(st, ramp_s=move_in_s)
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     stop = StopRequest()  # item 270: records the stop cause; a second signal also aborts the HOME ramp
@@ -450,6 +459,8 @@ def main(argv=None) -> int:
                         pub.Write(last_cmd)
                         last_pub = time.perf_counter()
                         keepalives += 1
+                        if command_abort_count(pub):
+                            break
             else:
                 wall_sched.wait()
                 new = tick_unwrap.state(sub.Read(timeout=0.0))
@@ -458,6 +469,8 @@ def main(argv=None) -> int:
                     st, last_rx = new, time.perf_counter()
                 elif time.perf_counter() - last_rx > args.state_timeout_s:
                     raise TimeoutError(f"LowState stopped for {args.state_timeout_s} s")
+            if command_abort_count(pub):
+                break
             t_rx_ns = time.perf_counter_ns()
             t = (st.tick - t0_tick) * args.tick_dt if args.clock == "sim" else time.perf_counter() - t0_wall
             # control periods missed before this step (sim clock: the newest LowState is more than one period ahead;
@@ -555,6 +568,8 @@ def main(argv=None) -> int:
             t_tx_ns = time.perf_counter_ns()
             last_cmd, last_pub = cmd, time.perf_counter()
             steps += 1
+            if command_abort_count(pub):
+                break
             # ---------------------------------------------------------------- record
             if rec is not None and phase == "teleop":
                 q_sem_meas = ik.motor_to_semantic_arms_fast(q_meas22)
@@ -590,6 +605,16 @@ def main(argv=None) -> int:
                     if st.cmd_decode_drops is not None else np.nan,
                 })
         # ---------------------------------------------------------------- HOME + exit
+        def trip_teleop() -> None:
+            nonlocal phase
+            phase = "passive"
+            tt_ = (st.tick - t0_tick) * args.tick_dt if st is not None else 0.0
+            transitions.append({"t": tt_, "to": "passive", "reason": "non_finite_lowcmd"})
+            print("[teleop] FAIL: non-finite LowCmd -> passive; HOME skipped, publisher stays in damping "
+                  "until an explicit re-arm", flush=True)
+
+        if command_abort_count(pub):
+            trip_teleop()
         if st is not None and phase == "teleop":
             print(f"[teleop] HOME: arms back to standing over {args.home_s:.1f} s", flush=True)
             q_home_from = q_cmd10.copy()
@@ -618,6 +643,8 @@ def main(argv=None) -> int:
                         last_cmd.stamp_ns = 0
                         pub.Write(last_cmd)
                         last_pub = time.perf_counter()
+                        if command_abort_count(pub):
+                            break
                     continue
                 reject_display.update(new)  # includes HOME frames between control steps
                 st, home_rx = new, time.perf_counter()
@@ -636,9 +663,14 @@ def main(argv=None) -> int:
                                                       kp=kp, kd=kd)
                 pub.Write(cmd)
                 last_cmd, last_pub = cmd, time.perf_counter()
+                if command_abort_count(pub):
+                    break
                 if a >= 1.0:
                     break
-            transitions.append({"t": (st.tick - t0_tick) * args.tick_dt,
+            if command_abort_count(pub):
+                trip_teleop()
+            else:
+                transitions.append({"t": (st.tick - t0_tick) * args.tick_dt,
                                 "to": "home_done" if home_abort is None else "home_aborted",
                                 **({} if home_abort is None else {"reason": home_abort})})
         if st is not None and pub is not None:
@@ -646,6 +678,8 @@ def main(argv=None) -> int:
             exit_cmd.motor = MotorCmdBlock.from_arrays(motors.NUM_MOTORS, q=st.motor.q, kp=0.0,
                                                        kd=motion_mode_field_kd())
             summary["exit_damping_frames"] = write_damping_burst(pub, exit_cmd)  # item 478: ~100 ms burst
+        if command_abort_count(pub) and phase != "passive":
+            trip_teleop()
         lw = np.diff(np.asarray(loop_wall)) if len(loop_wall) > 1 else np.zeros(0)
         summary.update({
             "status": "ok", "steps": steps, "keepalives": keepalives, "overrun_steps": overruns,
@@ -656,6 +690,10 @@ def main(argv=None) -> int:
             "device": {"name": dev.name, **({"xr_counts": dev.counts, "url": dev.url} if isinstance(dev, VuerXRSource)
                                             else {})},
         })
+        if command_abort_count(pub):
+            summary["status"] = "tripped"
+            summary["final_phase"] = "passive"
+            summary["error"] = "non-finite LowCmd: publisher latched in damping"
         finite = transport_finite_summary(pub, sub)  # item 541, also for aborted runs
         if finite is not None:
             summary["transport_finite"] = finite
@@ -682,6 +720,10 @@ def main(argv=None) -> int:
         if stop.by_signal and not (args.duration <= 0 and stop.cause == "SIGINT"):
             summary["status"] = "interrupted"
             rc = stop.exit_code()
+        if command_abort_count(pub):
+            summary["status"] = "tripped"
+            summary["error"] = "non-finite LowCmd: publisher latched in damping"
+            rc = 1
     except Exception as e:  # noqa: BLE001
         summary["error"] = repr(e)
         summary["traceback"] = traceback.format_exc()
@@ -712,6 +754,11 @@ def main(argv=None) -> int:
                     c.Close()
             except Exception:  # noqa: BLE001
                 pass
+    if command_abort_count(pub):
+        summary["status"] = "tripped"
+        summary["final_phase"] = "passive"
+        summary.setdefault("error", "non-finite LowCmd: publisher latched in damping")
+        rc = 1
     finite = transport_finite_summary(pub, sub)  # item 541, also for aborted runs
     if finite is not None:
         summary["transport_finite"] = finite

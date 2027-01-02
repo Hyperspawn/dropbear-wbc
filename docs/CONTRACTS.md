@@ -921,16 +921,30 @@ needs these details to interoperate. They are additive; nothing above changes.
   non-finite `q` set to 0. `tick` and `stamp_ns` are preserved; motors with `mode = 0` stay disabled. The neck block is
   omitted, so the robot side keeps its current neck targets. The caller's arrays are not modified.
   `ChannelPublisher.stats["nonfinite_commands"]` counts replaced Write calls, including ones the socket later drops.
-  The replacement is per frame and does not latch: the next finite command is sent unchanged. The robot receives the
-  damping frame as an accepted command, so it feeds the watchdog and does not trigger `HalLowCmdWatchdog`'s
-  `non_finite_lowcmd` abort. Robot-side rejection remains for other clients; raw `ZmqPublisher` and serialization
-  (`LowCmd.to_bytes()`) are unchanged.
+  `ChannelPublisher` latches on the first such frame (item 543), including when the socket drops it. Every later frame is
+  damping until an explicit `ChannelPublisher.Rearm(state)`; Close() and Init() do not clear the latch.
+  `nonfinite_commands` counts non-finite input frames; `summary.transport_finite.publisher_abort` gives the latch state
+  and `latched_commands`, the finite frames suppressed while latched.
+  Latched damping frames carry the optional CRC-covered key `nonfinite_abort: true`. `HalLowCmdWatchdog.on_lowcmd()`
+  rejects these frames, and raw non-finite motor or neck values, latches `ABORTED` with `non_finite_lowcmd`, and does
+  not feed the watchdog; `clear_latch()` clears the HAL after its minimum damping hold. The Newton bridge applies
+  damping immediately for a marked frame, records a non-finite rejection, does not feed its watchdog, and disarms its
+  arm record if one exists. A receiver older than item 543 rejects a marked frame as a CRC error and then damps when
+  its watchdog times out; update the robot side together with the client.
+  Re-arming: `ChannelPublisher.Rearm(state, ramp_s=2.0)` requires a finite current LowState or measured motor positions.
+  The first active command starts at that pose and interpolates linearly to the requested commands over `ramp_s`.
+  `DeployController.rearm_nonfinite_command()` and the low-level example's `Custom.rearm()` instead restart their own
+  normal ramp (MoveToDefault, 2 s by default; Stage 1, 3 s). `teleop_arm.rearm_nonfinite_command()` uses the 2 s
+  move-in time. The HAL latch is cleared separately with `HalLowCmdWatchdog.clear_latch()`.
+  ``tools/policy_runner.py``, ``tools/teleop_arm.py`` and the low-level example stop on the first abort, send exit damping
+  and end in passive with status ``tripped`` and return code 1; teleop skips its HOME movement.
+  Raw ``ZmqPublisher`` and serialization (``LowCmd.to_bytes()``) still allow non-finite values.
   `ChannelSubscriber` counts decoded LowState frames with any non-finite motor, neck, IMU or simulation value in
   `stats["nonfinite_states"]` and delivers them unchanged to the consumer. Each frame is counted once, in polling and
   handler modes. The counters persist after Close(); `nonfinite_diagnostics()` gives fields and the latest affected tick.
   `tools/policy_runner.py` and `tools/teleop_arm.py` write these details to `summary["transport_finite"]`, also when the
   run aborts; their `publisher` / `subscriber` stats and the low-level example's `published` / `received` stats include
-  the counters. Wire format and schema are unchanged.
+  the counters. Normal commands keep the previous wire bytes; the schema string is unchanged.
 
 ### 6.2 Control-loop timing on the robot computer (item 292)
 

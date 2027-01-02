@@ -478,6 +478,18 @@ def main(argv=None) -> int:
             now_ns = time.perf_counter_ns()
             m = cmd.motor
             why = lowcmd_invalid(m)
+            if why is None and cmd.nonfinite_abort:
+                # Item 543: the client replaced a non-finite command with damping. Damp immediately and count the
+                # frame as rejected; it does not feed the watchdog, as in HalLowCmdWatchdog.
+                kd_wire_stats["invalid_cmds"] += 1
+                kd_wire_stats["rejected_cmds"] += 1
+                reasons = kd_wire_stats["invalid_reasons"]
+                reasons["non-finite"] = reasons.get("non-finite", 0) + 1
+                reject_tracker.record(CmdRejectReason.NON_FINITE, cmd.tick)
+                enter_damping()
+                if sim_arm is not None and sim_arm.armed == 1:
+                    sim_arm.disarm(plant.tick, source="non_finite_lowcmd")
+                return
             if why is not None:
                 kd_wire_stats["invalid_cmds"] += 1
                 kd_wire_stats["rejected_cmds"] += 1

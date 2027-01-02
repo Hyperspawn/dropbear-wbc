@@ -39,7 +39,8 @@ from typing import Any, Callable, Generic, TypeVar
 
 import zmq
 
-from .finite_guard import damping_for_nonfinite, nonfinite_command_fields, nonfinite_state_counts
+from .finite_guard import (DEFAULT_REARM_RAMP_S, RearmRamp, damping_for_nonfinite, nonfinite_command_fields,
+                           nonfinite_state_counts)
 from .types import CmdDecodeDrops, CrcError, LowCmd, LowState
 
 LOWCMD = "rt/lowcmd"
@@ -223,6 +224,12 @@ class ChannelPublisher(Generic[M]):
             self.nonfinite_commands = 0
             self._nonfinite_fields: dict[str, int] = {}
             self._last_nonfinite: dict[str, Any] | None = None
+            self.command_aborts = 0          # cumulative: every non-finite or forwarded abort frame
+            self.latched_commands = 0        # finite frames suppressed while latched
+            self.nonfinite_latched = False
+            self.nonfinite_rearms = 0
+            self._rearm_ramp: RearmRamp | None = None
+            self._cmd_lock = threading.RLock()
 
     def Init(self) -> None:
         # The robot side publishes state; a client publishes commands. Robot side binds.
@@ -232,7 +239,8 @@ class ChannelPublisher(Generic[M]):
         """Serialize (fills ``crc``; sets ``stamp_ns`` if 0) and send without blocking.
 
         A LowCmd with any non-finite q, dq, tau, kp or kd (body or neck) is replaced by a whole-frame damping
-        command (item 541). The caller's arrays are not changed. The next finite command is sent unchanged.
+        command (item 541). The publisher then stays in damping until an explicit :meth:`Rearm` (item 543).
+        The caller's arrays are not changed.
         """
         del timeout
         if self._pub is None:
@@ -241,25 +249,66 @@ class ChannelPublisher(Generic[M]):
             msg.stamp_ns = time.perf_counter_ns()
         if isinstance(msg, LowCmd):
             msg.validate()
-            bad = nonfinite_command_fields(msg)
+            with self._cmd_lock:
+                return self._write_lowcmd(msg)
+        return self._pub.publish(msg.to_bytes())
+
+    def _write_lowcmd(self, msg: LowCmd) -> bool:
+        assert self._pub is not None
+        bad = nonfinite_command_fields(msg)
+        if bad or msg.nonfinite_abort:
+            self.nonfinite_latched = True
+            self._rearm_ramp = None
+            self.command_aborts += 1
             if bad:
-                safe = damping_for_nonfinite(msg)
-                payload = safe.to_bytes()
                 self.nonfinite_commands += 1
                 for f in bad:
                     self._nonfinite_fields[f] = self._nonfinite_fields.get(f, 0) + 1
                 self._last_nonfinite = {"tick": int(msg.tick), "fields": list(bad)}
-                sent = self._pub.publish(payload)
-                # First warning, then at powers of two: a persistent fault must not flood the control loop.
-                n = self.nonfinite_commands
-                if n & (n - 1) == 0:
-                    try:
-                        print(f"[sdk] WARNING: LowCmd tick {int(msg.tick)} has non-finite {', '.join(bad)}; "
-                              f"replaced with damping ({n} so far)", file=sys.stderr, flush=True)
-                    except Exception:  # noqa: BLE001 - a closed stderr must not turn a sent damping frame into an error
-                        pass
-                return sent
+            sent = self._pub.publish(damping_for_nonfinite(msg).to_bytes())
+            # First warning, then at powers of two: a persistent fault must not flood the control loop.
+            n = self.command_aborts
+            if n & (n - 1) == 0:
+                try:
+                    why = f"has non-finite {', '.join(bad)}" if bad else "is a forwarded non-finite abort"
+                    print(f"[sdk] WARNING: LowCmd tick {int(msg.tick)} {why}; "
+                          f"replaced with damping ({n} so far); latched until Rearm()", file=sys.stderr, flush=True)
+                except Exception:  # noqa: BLE001 - a closed stderr must not turn a sent damping frame into an error
+                    pass
+            return sent
+        if self.nonfinite_latched:
+            self.latched_commands += 1
+            return self._pub.publish(damping_for_nonfinite(msg).to_bytes())
+        if self._rearm_ramp is not None:
+            out, done = self._rearm_ramp.apply(msg, time.perf_counter())
+            sent = self._pub.publish(out.to_bytes())
+            if done:
+                self._rearm_ramp = None
+            return sent
         return self._pub.publish(msg.to_bytes())
+
+    def Rearm(self, state: Any, *, ramp_s: float = DEFAULT_REARM_RAMP_S) -> None:
+        """Explicitly clear the non-finite latch (item 543).
+
+        ``state`` is the current LowState (preferred, includes the neck) or an array of measured motor positions.
+        This call sends nothing. The first active command afterwards starts at that measured pose and ramps linearly
+        toward the requested commands over ``ramp_s`` seconds (default 2 s, the normal MoveToDefault time).
+        A non-finite value in ``state`` keeps the latch. Counters are cumulative and are not reset.
+        """
+        self._rearm(state, ramp_s=ramp_s, controller_ramp=False)
+
+    def _rearm(self, state: Any, *, ramp_s: float, controller_ramp: bool) -> None:
+        if self.msg_type is not LowCmd:
+            raise RuntimeError("Rearm() applies only to a LowCmd publisher")
+        with self._cmd_lock:
+            if self._pub is None:
+                raise RuntimeError("ChannelPublisher.Init() was not called")
+            if not self.nonfinite_latched:
+                raise RuntimeError("ChannelPublisher is not latched")
+            ramp = RearmRamp(state, ramp_s)  # validates before changing any state
+            self._rearm_ramp = None if controller_ramp else ramp
+            self.nonfinite_latched = False
+            self.nonfinite_rearms += 1
 
     def nonfinite_diagnostics(self) -> dict[str, Any]:
         """Details of the LowCmds replaced with damping; survives Close()."""
@@ -273,6 +322,11 @@ class ChannelPublisher(Generic[M]):
         if self.msg_type is LowCmd:
             s["nonfinite_commands"] = self.nonfinite_commands
         return s
+
+    def abort_diagnostics(self) -> dict[str, Any]:
+        """Latch state for a run summary (item 543); survives Close()."""
+        return {"latched": bool(self.nonfinite_latched), "command_aborts": int(self.command_aborts),
+                "latched_commands": int(self.latched_commands), "rearms": int(self.nonfinite_rearms)}
 
     def Close(self) -> None:
         if self._pub is not None:

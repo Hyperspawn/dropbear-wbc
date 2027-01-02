@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from .motors import DEFAULT_KD_MOTION_MODE, NUM_MOTORS
+from .motors import DEFAULT_KD_MOTION_MODE, NUM_MOTORS, NUM_NECK
 from .types import IMUState, LowCmd, LowState, MotorCmdBlock, MotorMode
 
 CMD_FIELDS = ("q", "dq", "tau", "kp", "kd")
@@ -49,7 +49,7 @@ def damping_for_nonfinite(cmd: LowCmd) -> LowCmd:
         kp=0.0,
         kd=_DAMPING_KD,
     )
-    return LowCmd(tick=cmd.tick, stamp_ns=cmd.stamp_ns, motor=motor, neck=None)
+    return LowCmd(tick=cmd.tick, stamp_ns=cmd.stamp_ns, motor=motor, neck=None, nonfinite_abort=True)
 
 
 def nonfinite_state_counts(state: LowState) -> dict[str, int]:
@@ -77,6 +77,66 @@ def nonfinite_state_counts(state: LowState) -> dict[str, int]:
     return counts
 
 
+DEFAULT_REARM_RAMP_S = 2.0  # same as DeployConfig.fsm.move_to_default_s and teleop --move-in-s
+
+
+class RearmRamp:
+    """Linear ramp from the measured pose, starting with the first active command after an explicit re-arm."""
+
+    def __init__(self, state: Any, ramp_s: float):
+        self.ramp_s = float(ramp_s)
+        if not math.isfinite(self.ramp_s) or self.ramp_s <= 0.0:
+            raise ValueError(f"ramp_s must be finite and > 0, got {ramp_s}")
+        self.neck_start = None
+        if isinstance(state, LowState):
+            q = state.motor.q
+            if state.neck is not None:
+                self.neck_start = self._vector(state.neck.q, NUM_NECK, "neck")
+        else:
+            q = state
+        self.q_start = self._vector(q, NUM_MOTORS, "motor")
+        self.t0: float | None = None
+
+    @staticmethod
+    def _vector(q: Any, n: int, name: str) -> np.ndarray:
+        a = np.asarray(q, dtype=np.float64)
+        if a.shape != (n,) or not np.isfinite(a).all():
+            raise ValueError(f"re-arm needs {n} finite {name} positions")
+        return a.copy()
+
+    def apply(self, cmd: LowCmd, now: float) -> tuple[LowCmd, bool]:
+        """Return (command to send, ramp finished). Leading passive damping does not start the ramp."""
+        m, neck = cmd.motor, cmd.neck
+        if self.t0 is None:
+            passive = (np.all(m.kp == 0.0) and np.all(m.tau == 0.0)
+                       and (neck is None or (np.all(neck.kp == 0.0) and np.all(neck.tau == 0.0))))
+            if passive:
+                return cmd, False
+            self.t0 = now
+        ratio = min(1.0, max(0.0, (now - self.t0) / self.ramp_s))
+        if ratio >= 1.0:
+            return cmd, True
+
+        def blend(b: MotorCmdBlock, start: np.ndarray) -> MotorCmdBlock:
+            return MotorCmdBlock.from_arrays(
+                len(b), mode=b.mode,
+                q=start + ratio * (b.q.astype(np.float64) - start),
+                dq=ratio * b.dq.astype(np.float64),
+                tau=ratio * b.tau.astype(np.float64),
+                kp=b.kp, kd=b.kd,
+            )
+
+        # Without a measured neck position, keep the robot side's current neck targets until the ramp is done.
+        out_neck = blend(neck, self.neck_start) if neck is not None and self.neck_start is not None else None
+        return LowCmd(tick=cmd.tick, stamp_ns=cmd.stamp_ns, motor=blend(m, self.q_start), neck=out_neck), False
+
+
+def command_abort_count(pub: Any) -> int:
+    """Cumulative abort frames of a publisher; 0 for test doubles that do not expose the counter."""
+    v = getattr(pub, "command_aborts", 0) if pub is not None else 0
+    return v if type(v) is int else 0
+
+
 def transport_finite_summary(pub: Any, sub: Any) -> dict[str, Any] | None:
     """Detailed finite-check diagnostics for a run summary, including aborted runs."""
     out: dict[str, Any] = {}
@@ -84,4 +144,6 @@ def transport_finite_summary(pub: Any, sub: Any) -> dict[str, Any] | None:
         if ch is not None and key in getattr(ch, "__dict__", {}):
             out[key] = int(getattr(ch, key))
             out[name] = ch.nonfinite_diagnostics()
+            if name == "publisher" and hasattr(ch, "abort_diagnostics"):
+                out["publisher_abort"] = ch.abort_diagnostics()
     return out or None

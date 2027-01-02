@@ -366,7 +366,10 @@ class HalLowCmdWatchdog:
 
     - Starts in ``WAITING_FIRST_CMD`` and outputs safe ``kp = 0`` damping until a valid
       ``LowCmd`` arrives.
-    - Rejects any non-finite command fields (immediately latches ``ABORTED``).
+    - Rejects any non-finite command fields in the motor or neck block, and damping frames marked
+      ``LowCmd.nonfinite_abort`` by the client publisher (immediately latches ``ABORTED`` with ``non_finite_lowcmd``).
+      Rejected abort frames do not feed the watchdog; only :meth:`clear_latch` clears the abort.
+      Normal finite damping commands are accepted as before.
     - If ``now_ns - last_cmd_rx_ns > timeout_ms``, latches ``TIMED_OUT``, overrides every
       outgoing TX frame with safe damping (``kp = 0, kd = damping_kd, tau = 0``), and
       enforces a minimum ``min_damping_hold_ms`` (default 50 ms) damping hold before
@@ -394,13 +397,11 @@ class HalLowCmdWatchdog:
 
     @staticmethod
     def _is_cmd_finite(cmd: LowCmd) -> bool:
-        m = cmd.motor
-        return bool(
-            np.all(np.isfinite(m.q))
-            and np.all(np.isfinite(m.dq))
-            and np.all(np.isfinite(m.tau))
-            and np.all(np.isfinite(m.kp))
-            and np.all(np.isfinite(m.kd))
+        blocks = (cmd.motor,) if cmd.neck is None else (cmd.motor, cmd.neck)
+        return all(
+            bool(np.all(np.isfinite(m.q)) and np.all(np.isfinite(m.dq)) and np.all(np.isfinite(m.tau))
+                 and np.all(np.isfinite(m.kp)) and np.all(np.isfinite(m.kd)))
+            for m in blocks
         )
 
     def on_lowcmd(self, cmd: LowCmd, rx_ns: int) -> bool:
@@ -410,7 +411,8 @@ class HalLowCmdWatchdog:
         rejected (latched in timeout/abort, non-finite fields, or duplicate tick).
         """
         rx = int(rx_ns)
-        if not self._is_cmd_finite(cmd):
+        # A damping frame marked by ChannelPublisher still means the original command was non-finite (item 543).
+        if cmd.nonfinite_abort or not self._is_cmd_finite(cmd):
             self.invalid_cmd_count += 1
             self._cmd_rejects.record(CmdRejectReason.NON_FINITE, cmd.tick)
             self.trigger_abort("non_finite_lowcmd", rx)
