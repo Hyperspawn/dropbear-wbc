@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 import threading
 import time
@@ -50,6 +49,7 @@ from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_k
 from dropbear_wbc.deploy.config import resolve_default_pose as _resolve_default_pose  # noqa: E402
 from dropbear_wbc.deploy.rt import WallSchedule  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
+from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import ChannelFactoryInitialize, ChannelPublisher, ChannelSubscriber  # noqa: E402
@@ -87,26 +87,12 @@ class DropbearJointIndex:
     RightWristRoll = motors.motor_index("RH_wrist_roll")
 
 
-def finite_float(text: str) -> float:
-    """argparse type: a finite float. NaN and +-inf are rejected before any transport is opened (item 538):
-    ``--duration inf`` never ended by time, ``--duration nan`` wrote nothing, and ``--state-timeout-s nan`` silently
-    disabled the stale-LowState abort (``nan > 0`` is False)."""
-    try:
-        value = float(text)
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"invalid float value: {text!r}") from None
-    if not math.isfinite(value):
-        raise argparse.ArgumentTypeError(f"must be a finite number, got {text!r}")
-    return value
-
-
 class Custom:
     def __init__(self, duration: float, connect_timeout_s: float = 20.0, state_timeout_s: float = 0.5,
                  default_pose=None):
         for name, value in (("duration", duration), ("connect_timeout_s", connect_timeout_s),
                             ("state_timeout_s", state_timeout_s)):
-            if not math.isfinite(value):
-                raise ValueError(f"{name} must be finite, got {value!r}")  # item 538
+            require_finite(name, value)  # item 538
         self.connect_timeout_s = connect_timeout_s
         self.state_timeout_s = state_timeout_s  # <= 0 disables
         self.last_rx = 0.0

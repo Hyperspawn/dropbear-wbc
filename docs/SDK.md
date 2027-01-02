@@ -220,6 +220,15 @@ These mirror a Unitree robot and are the same for the future ESP32 gateway (CONT
 | `--no-gpu-lock` | off | Only with `--device cpu --mujoco-cpu` and `CUDA_VISIBLE_DEVICES=-1` (enforced) |
 | `--gpu-lock-held` | off | The caller (`tools/gpu_lock_run.py`) holds `.locks/gpu.lock`. The bridge checks that it exists and never deletes it (tested in `tests/test_newton_bridge_units.py`). |
 
+All floating-point options of `tools/policy_runner.py`, `tools/teleop_arm.py` and `tools/newton_bridge.py`
+must be finite numbers (item 539), including vector options and the float values of `--timing-limit`. They share
+`dropbear_wbc.sdk.cli_args.finite_float` with the low-level example. NaN, `inf`, `-inf` and overflow such as
+`1e999` exit 2 before a transport is opened; the corresponding Python configs and APIs raise `ValueError`.
+Finite zero and negative values keep their previous meanings: bridge `--duration 0` / `--max-wall-s 0` and teleop
+`--duration` <= 0 run until stopped; `--tick-stall-s` <= 0 and the runner age limits <= 0 disable those checks;
+runner `--arm-wait-s 0` means no retry; bridge `--target-ramp-ms 0` is a zero-order hold and
+`--lockstep-resend-ms` <= 0 disables resends. Use the explicit disable values rather than `inf`.
+
 ## 6. Policy runner (`tools/policy_runner.py`, `source/dropbear_wbc/deploy/`)
 
 ### 6.1 FSM
@@ -284,6 +293,7 @@ instead of streaming targets forever; without an arm record the timeout still ne
   slow-joiner start-up and slow sims.
 - `--clock wall`: a fixed wall-clock period like the Unitree C++ deploy (**UNVERIFIED**, not exercised by any run).
 - `--state-timeout-s` (5): abort if LowState stops.
+- All float options must be finite; see section 5.2 for the shared check and the meanings of zero (item 539).
 - `--imu-max-age-ms` (config, 60; <= 0 disables), `--imu-frozen-steps` (config, 0 = off; ~25 on hardware),
   `--no-imu-gate` (replaying pre-0004 logs only): IMU health gate of POLICY (patch 0004). The runner retries a
   refused Hold -> Policy request every step until the IMU is healthy.

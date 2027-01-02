@@ -26,6 +26,10 @@ class TargetRamp:
     @classmethod
     def from_ms(cls, ramp_ms: float, tick_dt_s: float) -> "TargetRamp":
         """A ramp of ``ramp_ms`` at a control tick of ``tick_dt_s`` (0 ms = zero-order hold)."""
+        from .cli_args import require_finite
+
+        require_finite("ramp_ms", float(ramp_ms))  # item 539: NaN used to disable the ramp
+        require_finite("tick_dt_s", float(tick_dt_s))
         return cls(int(round(ramp_ms * 1e-3 / tick_dt_s)) if ramp_ms > 0 else 1)
 
     @property

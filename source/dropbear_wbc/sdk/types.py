@@ -68,6 +68,7 @@ from typing import Any
 import msgpack
 import numpy as np
 
+from .cli_args import require_finite
 from .crc import crc32_bytes
 from .motors import NUM_MOTORS, NUM_NECK
 
@@ -165,7 +166,7 @@ class TickStallWatch:
     """
 
     def __init__(self, tick: int, stall_s: float, now: float | None = None) -> None:
-        self.stall_s = float(stall_s)
+        self.stall_s = require_finite("stall_s", float(stall_s))  # item 539; <= 0 disables
         self.max_tick = int(tick)
         self.last_tick = int(tick)
         self.t_adv = time.perf_counter() if now is None else float(now)

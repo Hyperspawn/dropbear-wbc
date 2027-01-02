@@ -72,6 +72,7 @@ import numpy as np  # noqa: E402
 
 from dropbear_wbc.newton_sim.gpu_lock import GpuLock  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
+from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
 from dropbear_wbc.sdk.sim_arm import SimArm, take_arm_requests  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectTracker, reason_code  # noqa: E402
@@ -89,13 +90,13 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--usd", type=Path, default=None, help="plant USD (default $DROPBEAR_USD / contract path)")
     ap.add_argument("--fixed-base", action="store_true", help="weld the torso to the world (hanging bench mode)")
-    ap.add_argument("--hang-clearance", type=float, default=0.30, help="fixed base: feet clearance [m]")
+    ap.add_argument("--hang-clearance", type=finite_float, default=0.30, help="fixed base: feet clearance [m]")
     ap.add_argument("--viewer", choices=["null", "gl"], default="null")
-    ap.add_argument("--render-hz", type=float, default=30.0)
+    ap.add_argument("--render-hz", type=finite_float, default=30.0)
     ap.add_argument("--realtime", action="store_true", help="throttle to wall clock")
-    ap.add_argument("--duration", type=float, default=0.0, help="simulated seconds to run (0 = until Ctrl-C)")
-    ap.add_argument("--max-wall-s", type=float, default=0.0, help="wall-clock limit after start (0 = none)")
-    ap.add_argument("--sim-dt", type=float, default=0.002)
+    ap.add_argument("--duration", type=finite_float, default=0.0, help="simulated seconds to run (0 = until Ctrl-C)")
+    ap.add_argument("--max-wall-s", type=finite_float, default=0.0, help="wall-clock limit after start (0 = none)")
+    ap.add_argument("--sim-dt", type=finite_float, default=0.002)
     ap.add_argument("--substeps", type=int, default=1)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--mujoco-cpu", action="store_true", help="MuJoCo C backend instead of MuJoCo Warp")
@@ -106,16 +107,16 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--cmd-port", type=int, default=5555)
     ap.add_argument("--state-port", type=int, default=5556)
-    ap.add_argument("--watchdog-ms", type=float, default=100.0)
+    ap.add_argument("--watchdog-ms", type=finite_float, default=100.0)
     ap.add_argument("--motor-profile", default=None,
                     help="training motor twin in the plant (hw_v1, hw_v1i, hw_v1_knee_x10s2, ...): per-motor armature, "
                          "peak torque, torque-speed envelope and friction (robots.hw_motor_specs.hw_motor_torque); "
                          "default: legacy PD clipped to the legacy effort limits")
-    ap.add_argument("--target-ramp-ms", type=float, default=0.0,
+    ap.add_argument("--target-ramp-ms", type=finite_float, default=0.0,
                     help="ramp each new position target linearly over this time instead of a step, as the motor side "
                          "must for policies trained with target interpolation (sidecar target_interp_steps x 5 ms, "
                          "e.g. 20 for hw_v1i; dropbear_wbc.sdk.target_ramp). 0 = zero-order hold")
-    ap.add_argument("--damping-kd", type=float, default=None,
+    ap.add_argument("--damping-kd", type=finite_float, default=None,
                     help="damping-mode kd, plant-side kd_sim applied to every motor (default: the HAL damping field "
                          "kd motors.DEFAULT_KD_MOTION_MODE = min(DEFAULT_KD, 5) converted to plant damping by "
                          "--kd-side / the profile's kd_side; with --legacy-kd-defaults: motors.DEFAULT_KD)")
@@ -136,10 +137,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--no-cmd-decode-drops", action="store_true",
                     help="item 520: omit only LowState.cmd_decode_drops; keeps cmd_rejects for 519-522 clients")
     ap.add_argument("--no-wait-for-cmd", action="store_true")
-    ap.add_argument("--wait-timeout-s", type=float, default=300.0)
+    ap.add_argument("--wait-timeout-s", type=finite_float, default=300.0)
     ap.add_argument("--lockstep-ticks", type=int, default=0)
-    ap.add_argument("--lockstep-timeout-ms", type=float, default=1000.0)
-    ap.add_argument("--lockstep-resend-ms", type=float, default=50.0,
+    ap.add_argument("--lockstep-timeout-ms", type=finite_float, default=1000.0)
+    ap.add_argument("--lockstep-resend-ms", type=finite_float, default=50.0,
                     help="item 482: while lockstep waits for the command, re-publish the current LowState (same tick) "
                          "every this many ms. A ZMQ_CONFLATE PUB/SUB pair loses the LAST frame of a burst in ~3 %% of "
                          "10-frame bursts until the next send; with the lockstep bridge silent that frame never "
@@ -150,16 +151,16 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--trace", type=Path, default=None, help="write a per-tick trace (npz)")
     ap.add_argument("--trace-every", type=int, default=5)
     ap.add_argument("--report", type=Path, default=None)
-    ap.add_argument("--status-every-s", type=float, default=1.0)
-    ap.add_argument("--passive-damping", type=float, default=None, help="override passive-joint damping")
+    ap.add_argument("--status-every-s", type=finite_float, default=1.0)
+    ap.add_argument("--passive-damping", type=finite_float, default=None, help="override passive-joint damping")
     ap.add_argument("--raw-usd", action="store_true",
                     help="skip the CONTRACTS 0.1 in-memory plant fixes (diagnostic only)")
     ap.add_argument("--start-npz", type=Path, default=None,
                     help="free-base sim2sim: pre-settle at the motor pose of this motion NPZ frame (root pinned) "
                          "and start from it (PlantConfig.start_motor_q)")
     ap.add_argument("--start-frame", type=int, default=0)
-    ap.add_argument("--presettle-s", type=float, default=1.5)
-    ap.add_argument("--diag-eq-solref", type=float, nargs=2, default=None, metavar=("TIMECONST", "DAMPRATIO"),
+    ap.add_argument("--presettle-s", type=finite_float, default=1.5)
+    ap.add_argument("--diag-eq-solref", type=finite_float, nargs=2, default=None, metavar=("TIMECONST", "DAMPRATIO"),
                     help="DIAGNOSTIC (--mujoco-cpu only): MuJoCo eq_solref for the loop-closure equalities")
     ap.add_argument("--authored-ankle", action="store_true",
                     help="keep the authored revolute ankle tie rods (CONTRACTS 0.2 opt-out; default spherical, "
@@ -196,7 +197,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "profiles only (motion_mode, center_0010); a1_reply/deployed_054 are refused.")
     ap.add_argument("--sensor-seed", type=int, default=None,
                     help="RNG seed for SensorErrorModel episode sampling (default: nondeterministic)")
-    ap.add_argument("--sensor-policy-hz", type=float, default=50.0,
+    ap.add_argument("--sensor-policy-hz", type=finite_float, default=50.0,
                     help="rate at which SensorErrorModel is advanced [Hz] (default 50). "
                          "Model tick_dt = 1/this; ages (e.g. IMU 0.35-1.7 steps) are in these ticks. "
                          "Between advances the last measured sensors are reused for LowState")
@@ -382,7 +383,7 @@ def main(argv=None) -> int:
         # (plant-side, knees 12), which no HAL can send.
         hal_damping_field_kd = np.asarray(motors.DEFAULT_KD_MOTION_MODE, float)
         if args.damping_kd is not None:
-            damping_kd, damping_src = np.full(n, float(args.damping_kd)), "--damping-kd (plant-side)"
+            damping_kd, damping_src = np.full(n, require_finite('--damping-kd', float(args.damping_kd))), "--damping-kd (plant-side)"
         elif legacy_kd:
             damping_kd, damping_src = np.asarray(motors.DEFAULT_KD, float), "legacy motors.DEFAULT_KD (plant-side)"
         else:

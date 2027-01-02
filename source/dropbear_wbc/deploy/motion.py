@@ -289,7 +289,15 @@ def load_runtime_motion(cfg: MotionCfg, path: Path, joint_names: tuple[str, ...]
         cal = side_d.get("calibration") or {}
         if "authored_ankle_tierods" in cal:
             meta["authored_ankle_tierods"] = cal["authored_ankle_tierods"]
+        if fps is not None:
+            from ..sdk.cli_args import require_finite
+
+            require_finite("fps", float(fps))  # item 539
         file_fps = float(fps if fps is not None else side_d.get("fps", 0.0) or 0.0) or None
+        if file_fps is not None:
+            from ..sdk.cli_args import require_finite
+
+            require_finite("fps", file_fps)
         if file_fps is None:
             raise RuntimeReferenceError(f"{path}: fps unknown (give --motion-fps or a {side.name} sidecar with 'fps')")
         report["checks"]["fps"] = {"file": file_fps, "policy": policy_fps,

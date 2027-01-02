@@ -181,6 +181,19 @@ class PlantConfig:
     output-side Coulomb + viscous friction subtracted (``hw_motor_specs.hw_motor_torque``, nominal friction scale 1, no
     extra delay: the command link adds its own). Gains still come from each LowCmd (the export's sidecar)."""
 
+    def __post_init__(self) -> None:
+        self.check_finite()
+
+    def check_finite(self) -> None:
+        """Item 539: reject NaN/+-inf physical parameters (also ones assigned after construction)."""
+        from ..sdk.cli_args import require_finite
+
+        for name in ("hang_clearance", "sim_dt", "presettle_s", "passive_damping"):
+            require_finite(f"PlantConfig.{name}", float(getattr(self, name)))
+        if self.diag_eq_solref is not None:
+            for value in self.diag_eq_solref:
+                require_finite("PlantConfig.diag_eq_solref", float(value))
+
     @property
     def tick_dt(self) -> float:
         return self.sim_dt * self.substeps
@@ -320,6 +333,7 @@ class DropbearNewtonPlant:
     """
 
     def __init__(self, cfg: PlantConfig, log: Any = print):
+        cfg.check_finite()
         self.cfg = cfg
         self.log = log
         self.report: dict[str, Any] = {"config": {k: (str(v) if isinstance(v, Path) else v)

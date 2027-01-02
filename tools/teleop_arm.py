@@ -47,6 +47,7 @@ import numpy as np  # noqa: E402
 from dropbear_wbc.deploy.config import motion_mode_field_kd, motion_mode_field_kp  # noqa: E402
 from dropbear_wbc.deploy.rt import WallSchedule  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
+from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdRejectDisplay  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
@@ -86,52 +87,52 @@ PROBE_SETS = {
 def parse_args(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--device", choices=["scripted", "keyboard", "webxr"], default="scripted")
-    ap.add_argument("--duration", type=float, default=25.0, help="TELEOP phase length [s] (0 = until stopped)")
-    ap.add_argument("--rate", type=float, default=50.0, help="IK / command rate [Hz]")
+    ap.add_argument("--duration", type=finite_float, default=25.0, help="TELEOP phase length [s] (0 = until stopped)")
+    ap.add_argument("--rate", type=finite_float, default=50.0, help="IK / command rate [Hz]")
     ap.add_argument("--clock", choices=["sim", "wall"], default="sim")
-    ap.add_argument("--tick-dt", type=float, default=0.002, help="bridge tick period [s]")
-    ap.add_argument("--move-in-s", type=float, default=2.0)
-    ap.add_argument("--settle-s", type=float, default=1.0)
-    ap.add_argument("--home-s", type=float, default=1.5)
+    ap.add_argument("--tick-dt", type=finite_float, default=0.002, help="bridge tick period [s]")
+    ap.add_argument("--move-in-s", type=finite_float, default=2.0)
+    ap.add_argument("--settle-s", type=finite_float, default=1.0)
+    ap.add_argument("--home-s", type=finite_float, default=1.5)
     ap.add_argument("--auto-start", action="store_true", help="keyboard/webxr: track without waiting for 'start'")
     # scripted device
     ap.add_argument("--scripted-kind", choices=["figure8", "sine", "hold", "poses"], default="figure8")
     ap.add_argument("--ref-pose", choices=sorted(REF_POSES), default="forward",
                     help="scripted/keyboard reference (centre) arm pose")
-    ap.add_argument("--amplitude", type=float, nargs=3, default=(0.02, 0.06, 0.05), metavar=("AX", "AY", "AZ"),
+    ap.add_argument("--amplitude", type=finite_float, nargs=3, default=(0.02, 0.06, 0.05), metavar=("AX", "AY", "AZ"),
                     help="figure-8 amplitude [m] (x is radial for the forward pose; the reachable shell is thin)")
-    ap.add_argument("--period", type=float, default=6.0)
-    ap.add_argument("--ramp-s", type=float, default=2.0, help="scripted: move from standing to the pattern")
-    ap.add_argument("--roll-amplitude", type=float, default=0.0, help="scripted wrist-roll oscillation [rad]")
+    ap.add_argument("--period", type=finite_float, default=6.0)
+    ap.add_argument("--ramp-s", type=finite_float, default=2.0, help="scripted: move from standing to the pattern")
+    ap.add_argument("--roll-amplitude", type=finite_float, default=0.0, help="scripted wrist-roll oscillation [rad]")
     ap.add_argument("--probe-set", choices=sorted(PROBE_SETS), default="elbow")
-    ap.add_argument("--hold-s", type=float, default=2.0, help="poses: hold time per pose")
-    ap.add_argument("--pose-move-s", type=float, default=1.0, help="poses: transition time")
+    ap.add_argument("--hold-s", type=finite_float, default=2.0, help="poses: hold time per pose")
+    ap.add_argument("--pose-move-s", type=finite_float, default=1.0, help="poses: transition time")
     # XR
     ap.add_argument("--xr-host", default="127.0.0.1", help="Vuer bind address (127.0.0.1 = this PC only)")
     ap.add_argument("--xr-port", type=int, default=8012)
     ap.add_argument("--xr-cert", default=None)
     ap.add_argument("--xr-key", default=None)
     ap.add_argument("--xr-controllers", action="store_true", help="controller tracking (default hand tracking)")
-    ap.add_argument("--xr-scale", type=float, default=0.70, help="robot/human arm length ratio")
+    ap.add_argument("--xr-scale", type=finite_float, default=0.70, help="robot/human arm length ratio")
     ap.add_argument("--xr-reference", choices=["head_yaw", "head_position"], default="head_yaw")
     ap.add_argument("--keyboard-backend", default="auto", choices=["auto", "msvcrt", "pynput", "stdin", "none"])
     # IK
     ap.add_argument("--calibration", type=Path, default=None, help="semantic calibration JSON")
     ap.add_argument("--ik-mode", choices=["priority", "weighted"], default="priority")
-    ap.add_argument("--ik-rot-weight", type=float, default=None, help="default 0.5 (0.05 for keyboard)")
+    ap.add_argument("--ik-rot-weight", type=finite_float, default=None, help="default 0.5 (0.05 for keyboard)")
     ap.add_argument("--ik-iters", type=int, default=5, help="max IK iterations per step (warm-started)")
-    ap.add_argument("--ik-restart-mm", type=float, default=2.0,
+    ap.add_argument("--ik-restart-mm", type=finite_float, default=2.0,
                     help="retry from closed-form seeds (light) when the wrist error exceeds this [mm]")
-    ap.add_argument("--max-joint-vel", type=float, default=4.0, help="semantic joint velocity limit [rad/s]")
+    ap.add_argument("--max-joint-vel", type=finite_float, default=4.0, help="semantic joint velocity limit [rad/s]")
     # control
-    ap.add_argument("--kp-shoulder", type=float, default=200.0)
-    ap.add_argument("--kd-shoulder", type=float, default=5.0)
-    ap.add_argument("--kp-elbow", type=float, default=600.0,
+    ap.add_argument("--kp-shoulder", type=finite_float, default=200.0)
+    ap.add_argument("--kd-shoulder", type=finite_float, default=5.0)
+    ap.add_argument("--kp-elbow", type=finite_float, default=600.0,
                     help="elbow MOTOR gain; the four-bar gear ratio (~4.5 semantic/motor) makes the forearm ~20x softer")
-    ap.add_argument("--kd-elbow", type=float, default=10.0)
-    ap.add_argument("--kp-wrist", type=float, default=60.0)
-    ap.add_argument("--kd-wrist", type=float, default=2.0)
-    ap.add_argument("--leg-gain-scale", type=float, default=2.0, help="legs: legacy kp/kd x this (stiff hold)")
+    ap.add_argument("--kd-elbow", type=finite_float, default=10.0)
+    ap.add_argument("--kp-wrist", type=finite_float, default=60.0)
+    ap.add_argument("--kd-wrist", type=finite_float, default=2.0)
+    ap.add_argument("--leg-gain-scale", type=finite_float, default=2.0, help="legs: legacy kp/kd x this (stiff hold)")
     ap.add_argument("--gravity-ff", choices=["off", "model"], default="model")
     ap.add_argument("--no-dq-ff", dest="dq_ff", action="store_false",
                     help="send dq* = 0 like xr_teleoperate (default: the commanded motor velocity, finite difference "
@@ -141,14 +142,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--cmd-port", type=int, default=5555)
     ap.add_argument("--state-port", type=int, default=5556)
-    ap.add_argument("--connect-timeout-s", type=float, default=600.0)
-    ap.add_argument("--state-timeout-s", type=float, default=5.0)
-    ap.add_argument("--tick-stall-s", type=float, default=5.0,
+    ap.add_argument("--connect-timeout-s", type=finite_float, default=600.0)
+    ap.add_argument("--state-timeout-s", type=finite_float, default=5.0)
+    ap.add_argument("--tick-stall-s", type=finite_float, default=5.0,
                     help="--clock sim: abort if LowState keeps arriving but its tick does not advance; <=0 disables")
     ap.add_argument("--record", type=Path, default=None, help="session directory (LeRobot-v2-like)")
     ap.add_argument("--task", default="dropbear arm teleop (scripted figure-8)")
     ap.add_argument("--summary", type=Path, default=None)
-    ap.add_argument("--analysis-skip-s", type=float, default=None, help="ignore the first N s of TELEOP in stats")
+    ap.add_argument("--analysis-skip-s", type=finite_float, default=None, help="ignore the first N s of TELEOP in stats")
     return ap.parse_args(argv)
 
 
@@ -171,6 +172,8 @@ def ref_arm_q(ik: DropbearArmIK, name: str) -> np.ndarray:
 
 def requested_gains(args) -> tuple[np.ndarray, np.ndarray]:
     """SDK-order gains as requested on the command line (legs: legacy DEFAULT x --leg-gain-scale)."""
+    for name in ("leg_gain_scale", "kp_shoulder", "kd_shoulder", "kp_elbow", "kd_elbow", "kp_wrist", "kd_wrist"):
+        require_finite("--" + name.replace("_", "-"), float(getattr(args, name)))  # item 539
     kp = np.asarray(motors.DEFAULT_KP, dtype=float) * args.leg_gain_scale
     kd = np.asarray(motors.DEFAULT_KD, dtype=float) * args.leg_gain_scale
     for side_slots in ((12, 13, 14, 15, 16), (17, 18, 19, 20, 21)):
@@ -221,6 +224,10 @@ def sim_hand_torso(ik: DropbearArmIK, st: LowState) -> dict:
 
 
 def build_device(args, ik: DropbearArmIK, q_ref: np.ndarray):
+    for name in ("hold_s", "pose_move_s", "period", "ramp_s", "roll_amplitude", "xr_scale"):
+        require_finite("--" + name.replace("_", "-"), float(getattr(args, name)))  # item 539
+    for value in np.asarray(args.amplitude, dtype=float).reshape(-1):
+        require_finite("--amplitude", float(value))
     ref = {"left": ik.fk("left", q_ref[:5]), "right": ik.fk("right", q_ref[5:])}
     start = {"left": ik.fk("left", ik.rest_q()[:5]), "right": ik.fk("right", ik.rest_q()[5:])}
     if args.device == "scripted":

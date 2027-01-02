@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 
 from dropbear_wbc.newton_sim.sensor_model import PROFILES, SensorErrorModel, motion_mode_profile_for_map
+from dropbear_wbc.sdk.cli_args import require_finite
 
 
 def make_sensor_model(profile: str, seed: int | None = None, policy_hz: float = 50.0,
@@ -24,6 +25,7 @@ def make_sensor_model(profile: str, seed: int | None = None, policy_hz: float = 
     Raises ``KeyError`` if ``profile`` or ``joint_map`` is unknown (callers that want argparse-style errors
     should validate against ``sorted(PROFILES)`` first).
     """
+    require_finite("policy_hz", float(policy_hz))
     if policy_hz <= 0:
         raise ValueError(f"policy_hz must be > 0, got {policy_hz}")
     cfg = PROFILES[profile] if joint_map is None else motion_mode_profile_for_map(joint_map, base=profile)
@@ -32,6 +34,8 @@ def make_sensor_model(profile: str, seed: int | None = None, policy_hz: float = 
 
 def policy_steps_per_bridge(bridge_dt: float, policy_hz: float) -> int:
     """How many bridge ticks between model advances: ``round((1/policy_hz) / bridge_dt)``."""
+    require_finite("bridge_dt", float(bridge_dt))
+    require_finite("policy_hz", float(policy_hz))
     if bridge_dt <= 0 or policy_hz <= 0:
         raise ValueError(f"bridge_dt and policy_hz must be > 0, got {bridge_dt}, {policy_hz}")
     return max(1, round((1.0 / policy_hz) / bridge_dt))
@@ -50,7 +54,7 @@ def bridge_sensor_tick_error(sim_dt: float, substeps: int, policy_hz: float, rto
         return f"--sim-dt must be a finite value > 0, got {sim_dt}"
     if int(substeps) < 1:
         return f"--substeps must be >= 1, got {substeps}"
-    if not policy_hz > 0:  # NaN fails the comparison; +inf gives a 0 ms age step and fails below
+    if not (policy_hz > 0 and math.isfinite(policy_hz)):
         return f"--sensor-policy-hz must be a finite value > 0, got {policy_hz}"
     tick = float(sim_dt) * int(substeps)
     spp = policy_steps_per_bridge(tick, policy_hz)

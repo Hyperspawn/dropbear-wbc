@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 import traceback
@@ -65,6 +66,7 @@ from dropbear_wbc.deploy.config import (DEFAULT_POSE_CHOICES_HELP, DeployConfig,
 from dropbear_wbc.deploy.fsm import DeployController, FsmState  # noqa: E402
 from dropbear_wbc.deploy.rt import WallSchedule, apply_rt  # noqa: E402
 from dropbear_wbc.sdk import motors  # noqa: E402
+from dropbear_wbc.sdk.cli_args import finite_float, require_finite  # noqa: E402
 from dropbear_wbc.sdk.signals import StopRequest, install_stop_handler, write_damping_burst  # noqa: E402
 from dropbear_wbc.sdk.transport import LOWCMD, LOWSTATE, ChannelPublisher, ChannelSubscriber, Endpoints  # noqa: E402
 from dropbear_wbc.sdk.cmd_rejects import CmdDecodeDropsDisplay, CmdRejectMonitor, reason_name  # noqa: E402
@@ -104,31 +106,31 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="reference fed at runtime (contract NPZ or motion CSV): REQUIRED for a motion-library export "
                     "(sidecar motion.source='runtime'); for other exports it replaces the configured reference. Checked "
                     "against the sidecar's motion.requirements (plant USD, ankle variant, fps, validator verdict)")
-    ap.add_argument("--motion-fps", type=float, default=None, help="frame rate of a --motion CSV without a sidecar")
+    ap.add_argument("--motion-fps", type=finite_float, default=None, help="frame rate of a --motion CSV without a sidecar")
     ap.add_argument("--allow-rejected-motion", action="store_true",
                     help="accept a --motion clip whose validator verdict / meta.status is 'rejected' (experiments)")
-    ap.add_argument("--velocity-cmd", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("VX", "VY", "WZ"))
+    ap.add_argument("--velocity-cmd", type=finite_float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("VX", "VY", "WZ"))
     ap.add_argument("--clock", choices=["sim", "wall"], default="sim")
-    ap.add_argument("--tick-dt", type=float, default=0.002, help="bridge tick period (sim clock without sim block)")
-    ap.add_argument("--duration", type=float, default=10.0, help="controller seconds to run (sim or wall clock)")
-    ap.add_argument("--passive-s", type=float, default=0.1)
-    ap.add_argument("--hold-s", type=float, default=1.0, help="policy mode: time in Hold before Policy")
-    ap.add_argument("--move-s", type=float, default=None, help="override MoveToDefault duration [s]")
-    ap.add_argument("--arm-wait-s", type=float, default=10.0,
+    ap.add_argument("--tick-dt", type=finite_float, default=0.002, help="bridge tick period (sim clock without sim block)")
+    ap.add_argument("--duration", type=finite_float, default=10.0, help="controller seconds to run (sim or wall clock)")
+    ap.add_argument("--passive-s", type=finite_float, default=0.1)
+    ap.add_argument("--hold-s", type=finite_float, default=1.0, help="policy mode: time in Hold before Policy")
+    ap.add_argument("--move-s", type=finite_float, default=None, help="override MoveToDefault duration [s]")
+    ap.add_argument("--arm-wait-s", type=finite_float, default=10.0,
                     help="item 455: retry the scheduled MoveToDefault entry every step while it is refused with "
                          "arm_not_armed (HAL arm not landed yet) or motor_mode_off (no arm block, a motor not at "
                          "mode 1 yet, item 462), for at most this many controller seconds after "
                          "--passive-s; then give up and fail the run (0 = no retry)")
     ap.add_argument("--no-bad-orientation", action="store_true", help="disable Policy->Passive tilt check")
-    ap.add_argument("--imu-max-age-ms", type=float, default=None,
+    ap.add_argument("--imu-max-age-ms", type=finite_float, default=None,
                     help="IMU staleness gate [ms] for POLICY (default: config / 60; <= 0 disables the age check)")
     ap.add_argument("--imu-frozen-steps", type=int, default=None,
                     help="leave/refuse POLICY after N steps of bit-identical gyro+accel (default: config / 0 = off)")
     ap.add_argument("--no-imu-gate", action="store_true",
                     help="disable the IMU valid/age/frozen gate (replaying pre-0004 logs only; unsafe on hardware)")
-    ap.add_argument("--fall-tilt-rad", type=float, default=1.0, help="summary: tilt counted as a fall")
-    ap.add_argument("--fall-height-m", type=float, default=None, help="summary: root z counted as a fall")
-    ap.add_argument("--state-max-age-ms", type=float, default=None,
+    ap.add_argument("--fall-tilt-rad", type=finite_float, default=1.0, help="summary: tilt counted as a fall")
+    ap.add_argument("--fall-height-m", type=finite_float, default=None, help="summary: root z counted as a fall")
+    ap.add_argument("--state-max-age-ms", type=finite_float, default=None,
                     help="override fsm.state_max_age_ms (LowState freshness gate, item 236); <= 0 disables the age "
                          "and lag checks")
     ap.add_argument("--no-state-gate", action="store_true", help="disable the LowState freshness gate (item 236)")
@@ -151,14 +153,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--cmd-port", type=int, default=5555)
     ap.add_argument("--state-port", type=int, default=5556)
-    ap.add_argument("--connect-timeout-s", type=float, default=600.0, help="wait for the first LowState")
-    ap.add_argument("--state-timeout-s", type=float, default=5.0, help="abort if LowState stops")
-    ap.add_argument("--tick-stall-s", type=float, default=5.0,
+    ap.add_argument("--connect-timeout-s", type=finite_float, default=600.0, help="wait for the first LowState")
+    ap.add_argument("--state-timeout-s", type=finite_float, default=5.0, help="abort if LowState stops")
+    ap.add_argument("--tick-stall-s", type=finite_float, default=5.0,
                     help="--clock sim: abort if LowState keeps arriving but its tick does not advance for this long "
                          "(frozen sim/HAL); <=0 disables")
     ap.add_argument("--log", type=Path, help="JSONL per-step log")
     ap.add_argument("--summary", type=Path, help="JSON summary")
-    ap.add_argument("--settle-window-s", type=float, default=1.0, help="tracking stats over the last N s of Hold")
+    ap.add_argument("--settle-window-s", type=finite_float, default=1.0, help="tracking stats over the last N s of Hold")
     ap.add_argument("--no-motor-mode-gate", action="store_true",
                     help="do not fail the summary when LowState.motor.mode never reaches ENABLE=1 "
                          "(debug only; default fails — notes/46 F1 / item 156)")
@@ -172,7 +174,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="refuse a --rearm-file request when LowState carries no arm block (item 413; real HAL)")
     ap.add_argument("--motor-tau-gate", action="store_true",
                     help="enable the optional FSM POLICY gate on motor.tau_valid / age_us (item 314; default off)")
-    ap.add_argument("--motor-tau-max-age-ms", type=float, default=None,
+    ap.add_argument("--motor-tau-max-age-ms", type=finite_float, default=None,
                     help="motor tau-health stale threshold [ms] (default: config / 60; <= 0 disables the age check)")
     ap.add_argument("--motor-tau-max-bad", type=int, default=None,
                     help="trip POLICY when more than this many gated slots are railed or stale (default: config / 0)")
@@ -190,7 +192,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--motor-status-require", action="store_true",
                     help="hardware profile fail-closed mode: treat absent slow-status or stale status_age_us as a "
                          "fault (item 507; default off = sim fail-open)")
-    ap.add_argument("--motor-status-max-age-ms", type=float, default=None,
+    ap.add_argument("--motor-status-max-age-ms", type=finite_float, default=None,
                     help="slow-status freshness ceiling [ms] when --motor-status-require is set (default: config / 155; "
                          "<= 0 disables the age check)")
     args = ap.parse_args(argv)
@@ -222,6 +224,8 @@ def _parse_timing_limits(items: list[str]) -> dict:
         if not sep or key not in defaults:
             raise ValueError(f"--timing-limit {it!r}: expected KEY=VALUE with KEY in {sorted(defaults)}")
         limits[key] = type(defaults[key])(val)
+        if isinstance(limits[key], float) and not math.isfinite(limits[key]):
+            raise ValueError(f"--timing-limit {it!r}: must be a finite number")
     return limits
 
 
@@ -345,7 +349,24 @@ def policy_default_pose_record(args, cfg: DeployConfig) -> dict:
             "default_pose_sdk": cfg.default_pose_sdk.tolist()}
 
 
+_FLOAT_ARGS = ("motion_fps", "tick_dt", "duration", "passive_s", "hold_s", "move_s", "arm_wait_s", "imu_max_age_ms",
+               "fall_tilt_rad", "fall_height_m", "state_max_age_ms", "connect_timeout_s", "state_timeout_s",
+               "tick_stall_s", "settle_window_s", "motor_tau_max_age_ms", "motor_status_max_age_ms")
+
+
+def check_finite_args(args) -> None:
+    """ValueError for NaN/+-inf in a Namespace built directly (the CLI already rejects them; item 539).
+    None = use the config/default. Finite zero and negative values keep their existing meanings."""
+    for name in _FLOAT_ARGS:
+        value = getattr(args, name, None)
+        if value is not None:
+            require_finite("--" + name.replace("_", "-"), float(value))
+    for value in np.asarray(getattr(args, "velocity_cmd", (0.0, 0.0, 0.0)), dtype=float).reshape(-1):
+        require_finite("--velocity-cmd", float(value))
+
+
 def build(args) -> tuple[DeployConfig, DeployController]:
+    check_finite_args(args)
     if args.mode == "hold":
         # shared resolver (item 394): legacy -> sdk motors.DEFAULT_POS (= hold_config(None)); a non-finite
         # standing_motor_pos now refuses (before: accepted, NaN MoveToDefault/Hold target). Item 395: the

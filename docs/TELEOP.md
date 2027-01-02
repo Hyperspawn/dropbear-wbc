@@ -309,6 +309,8 @@ Key options of `tools/teleop_arm.py`: `--rate` (50), `--clock sim|wall`, `--ref-
 `tools/analyze_teleop_probe.py`), `--kp-*` / `--kd-*`, `--gravity-ff off`, `--no-dq-ff`, `--ik-mode weighted`,
 `--max-joint-vel`, `--xr-scale`, `--xr-reference head_yaw|head_position`, `--auto-start`.
 
+Every floating-point option must be finite (item 539): NaN and +-inf exit 2 before any transport opens. Finite values keep their meaning, e.g. `--duration 0` runs until stopped and `--tick-stall-s 0` disables the frozen-tick abort (see SDK.md section 5.2).
+
 ### 6.1 Connecting a real headset (UNVERIFIED: no device was available)
 
 WebXR only runs in a **secure context**: `https://` or `http://localhost`. The Vuer server serves both the web client

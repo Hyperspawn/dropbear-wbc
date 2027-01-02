@@ -40,6 +40,7 @@ import numpy as np
 import yaml
 
 from ..sdk import embodiment_guard, motors
+from ..sdk.cli_args import require_finite
 
 SIDECAR_SCHEMA = "dropbear-policy-sidecar-v1"
 
@@ -311,6 +312,18 @@ class FsmCfg:
     motor_status_max_age_s: float | None = 0.155
     motor_status_mask: np.ndarray | None = None
 
+    def __post_init__(self) -> None:
+        self.check_finite()
+
+    def check_finite(self) -> None:
+        """Item 539: reject NaN/+-inf times and thresholds, including values assigned after construction.
+        None keeps its meaning (the corresponding age/tilt check is disabled)."""
+        for name in ("move_to_default_s", "bad_orientation_rad", "imu_max_age_s", "state_max_age_s",
+                     "motor_mode_arm_timeout_s", "motor_tau_max_age_s", "motor_status_max_age_s"):
+            value = getattr(self, name)
+            if value is not None:
+                require_finite(f"fsm.{name}", float(value))
+
 
 @dataclass
 class DeployConfig:
@@ -371,6 +384,7 @@ class DeployConfig:
         return len(self.joint_names)
 
     def validate(self) -> None:
+        self.fsm.check_finite()
         n = self.num_actions
         for name in ("kp", "kd", "default_joint_pos", "action_scale", "action_offset"):
             arr = getattr(self, name)
@@ -810,6 +824,7 @@ def _fsm_from(d: dict | None) -> FsmCfg:
             fsm.motor_status_mask = np.isin(np.asarray(motors.MOTOR_NAMES), m)
         else:
             fsm.motor_status_mask = _vec(m, n, "fsm.motor_status_mask").astype(bool)
+    fsm.check_finite()
     return fsm
 
 

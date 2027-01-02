@@ -114,6 +114,12 @@ class DeployController:
     def __init__(self, cfg: DeployConfig, policy: OnnxPolicy | None = None, motion: MotionReference | None = None,
                  allow_privileged: bool = False, velocity_command: np.ndarray | None = None):
         self.cfg, self.policy, self.motion = cfg, policy, motion
+        cfg.fsm.check_finite()  # item 539
+        if velocity_command is not None:
+            from ..sdk.cli_args import require_finite
+
+            for value in np.asarray(velocity_command, dtype=float).reshape(-1):
+                require_finite("velocity_command", float(value))
         self.allow_privileged = allow_privileged
         self.velocity_command = np.zeros(3) if velocity_command is None else np.asarray(velocity_command, float)
         self.obs_builder = ObservationBuilder(cfg.observations, allow_privileged) if policy is not None else None
